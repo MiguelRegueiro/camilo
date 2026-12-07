@@ -278,7 +278,7 @@ fn wrap_kitty_apcs_for_tmux(sequence: &[u8]) -> Vec<u8> {
     out
 }
 
-fn wrap_sequence_for_tmux(sequence: &[u8], out: &mut Vec<u8>) {
+pub(super) fn wrap_sequence_for_tmux(sequence: &[u8], out: &mut Vec<u8>) {
     out.extend_from_slice(b"\x1bPtmux;");
     for &byte in sequence {
         if byte == 0x1b {

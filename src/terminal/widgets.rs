@@ -12,7 +12,7 @@ use super::{
         KITTY_SELF_TIMER_PLACEMENT_ID, KITTY_SHUTTER_IMAGE_ID, KITTY_SHUTTER_PLACEMENT_ID,
         KITTY_TIMER_PLACEMENT_ID, KittyFramePlacement, write_kitty_image,
     },
-    layout::{ImageArea, UiLayout},
+    layout::{ImageArea, UiLayout, image_area_pixel_size},
     raster::*,
 };
 
@@ -245,7 +245,8 @@ pub(crate) fn write_kitty_gallery_close_button(
     area: ImageArea,
     sequence: &mut Vec<u8>,
 ) -> io::Result<()> {
-    let frame = gallery_close_rgba(GALLERY_BUTTON_SIZE);
+    let (width, height) = image_area_pixel_size(area);
+    let frame = gallery_close_rgba(width, height);
     write_kitty_image(
         out,
         KittyFramePlacement {
@@ -253,8 +254,8 @@ pub(crate) fn write_kitty_gallery_close_button(
             placement_id: KITTY_GALLERY_CLOSE_PLACEMENT_ID,
             z_index: GALLERY_CONTROL_Z_INDEX,
             previous_image_id: None,
-            width: GALLERY_BUTTON_SIZE,
-            height: GALLERY_BUTTON_SIZE,
+            width,
+            height,
             area,
         },
         &frame,
@@ -294,7 +295,7 @@ pub(crate) fn write_kitty_gallery_counter(
 }
 
 fn gallery_navigation_rgba(size: u32, enabled: bool, points_right: bool) -> Vec<u8> {
-    let mut frame = gallery_button_background(size, enabled);
+    let mut frame = gallery_button_background(size, size, enabled);
     let center = f64::from(size) / 2.0;
     let direction = if points_right { 1.0 } else { -1.0 };
     let color = if enabled {
@@ -321,27 +322,30 @@ fn gallery_navigation_rgba(size: u32, enabled: bool, points_right: bool) -> Vec<
     frame
 }
 
-fn gallery_close_rgba(size: u32) -> Vec<u8> {
-    let mut frame = gallery_button_background(size, true);
-    let center = f64::from(size) / 2.0;
+fn gallery_close_rgba(width: u32, height: u32) -> Vec<u8> {
+    let mut frame = gallery_button_background(width, height, true);
+    let scale = f64::from(width.min(height)) / f64::from(GALLERY_BUTTON_SIZE);
+    let center_x = f64::from(width) / 2.0;
+    let center_y = f64::from(height) / 2.0;
+    let arm = 11.0 * scale;
     for (from, to) in [
         (
-            (center - 11.0, center - 11.0),
-            (center + 11.0, center + 11.0),
+            (center_x - arm, center_y - arm),
+            (center_x + arm, center_y + arm),
         ),
         (
-            (center + 11.0, center - 11.0),
-            (center - 11.0, center + 11.0),
+            (center_x + arm, center_y - arm),
+            (center_x - arm, center_y + arm),
         ),
     ] {
         draw_soft_line(
             &mut frame,
-            size,
-            size,
+            width,
+            height,
             SoftLine {
                 from,
                 to,
-                radius: 2.6,
+                radius: 2.6 * scale,
                 color: [250, 250, 250],
                 alpha: 238,
             },
@@ -350,18 +354,20 @@ fn gallery_close_rgba(size: u32) -> Vec<u8> {
     frame
 }
 
-fn gallery_button_background(size: u32, enabled: bool) -> Vec<u8> {
-    let mut frame = vec![0_u8; (size * size * 4) as usize];
+fn gallery_button_background(width: u32, height: u32, enabled: bool) -> Vec<u8> {
+    let mut frame = vec![0_u8; width as usize * height as usize * 4];
+    let scale = f64::from(width.min(height)) / f64::from(GALLERY_BUTTON_SIZE);
+    let side = f64::from(GALLERY_BUTTON_SIZE - 10) * scale;
     fill_rounded_rect(
         &mut frame,
-        size,
-        size,
+        width,
+        height,
         RoundedRect {
-            x: 5.0,
-            y: 5.0,
-            width: f64::from(size - 10),
-            height: f64::from(size - 10),
-            radius: 17.0,
+            x: (f64::from(width) - side) / 2.0,
+            y: (f64::from(height) - side) / 2.0,
+            width: side,
+            height: side,
+            radius: 17.0 * scale,
         },
         [24, 24, 27],
         if enabled { 210 } else { 148 },
@@ -1176,6 +1182,29 @@ mod tests {
                 pixel[0] > 180 && pixel[1] > 180 && pixel[2] > 180 && pixel[3] > 180
             })
         );
+    }
+
+    #[test]
+    fn gallery_close_button_keeps_its_shape_in_rectangular_areas() {
+        for (width, height) in [(60, 68), (68, 60)] {
+            let frame = gallery_close_rgba(width, height);
+            let pixel = |x, y| {
+                let offset = ((y * width + x) * 4) as usize;
+                &frame[offset..offset + 4]
+            };
+            let center_row = (0..width).map(|x| pixel(x, height / 2));
+            let center_col = (0..height).map(|y| pixel(width / 2, y));
+
+            let background = |pixel: &&[u8]| pixel[3] > 128;
+            assert_eq!(
+                center_row.clone().filter(background).count(),
+                center_col.clone().filter(background).count()
+            );
+            let icon = |pixel: &&[u8]| pixel[0] > 180;
+            let icon_width = center_row.filter(icon).count();
+            assert!(icon_width > 0);
+            assert_eq!(icon_width, center_col.filter(icon).count());
+        }
     }
 
     #[test]

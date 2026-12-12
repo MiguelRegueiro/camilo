@@ -5,7 +5,8 @@ use super::{
     kitty_graphics::{
         KITTY_COUNTDOWN_IMAGE_ID, KITTY_COUNTDOWN_PLACEMENT_ID, KITTY_GALLERY_CLOSE_IMAGE_ID,
         KITTY_GALLERY_CLOSE_PLACEMENT_ID, KITTY_GALLERY_COUNTER_IMAGE_ID,
-        KITTY_GALLERY_COUNTER_PLACEMENT_ID, KITTY_GALLERY_NEXT_IMAGE_ID,
+        KITTY_GALLERY_COUNTER_PLACEMENT_ID, KITTY_GALLERY_DATE_IMAGE_ID,
+        KITTY_GALLERY_DATE_PLACEMENT_ID, KITTY_GALLERY_NEXT_IMAGE_ID,
         KITTY_GALLERY_NEXT_PLACEMENT_ID, KITTY_GALLERY_PREVIOUS_IMAGE_ID,
         KITTY_GALLERY_PREVIOUS_PLACEMENT_ID, KITTY_MODE_IMAGE_ID, KITTY_MODE_PLACEMENT_ID,
         KITTY_NO_MIC_IMAGE_ID, KITTY_NO_MIC_PLACEMENT_ID, KITTY_SELF_TIMER_IMAGE_ID,
@@ -29,7 +30,8 @@ const COUNTDOWN_WIDTH: u32 = 128;
 const COUNTDOWN_HEIGHT: u32 = 96;
 const GALLERY_BUTTON_SIZE: u32 = 72;
 const GALLERY_COUNTER_WIDTH: u32 = 192;
-const GALLERY_COUNTER_HEIGHT: u32 = 64;
+const GALLERY_DATE_WIDTH: u32 = 256;
+const GALLERY_LABEL_HEIGHT: u32 = 64;
 const SHUTTER_Z_INDEX: i32 = 1_000_000_001;
 const MODE_PILL_Z_INDEX: i32 = 1_000_000_002;
 const TIMER_Z_INDEX: i32 = 1_000_000_003;
@@ -271,12 +273,7 @@ pub(crate) fn write_kitty_gallery_counter(
     total: usize,
     sequence: &mut Vec<u8>,
 ) -> io::Result<()> {
-    let frame = gallery_counter_rgba(
-        GALLERY_COUNTER_WIDTH,
-        GALLERY_COUNTER_HEIGHT,
-        current,
-        total,
-    );
+    let frame = gallery_label_rgba(GALLERY_COUNTER_WIDTH, &format!("{current}/{total}"));
     write_kitty_image(
         out,
         KittyFramePlacement {
@@ -285,7 +282,31 @@ pub(crate) fn write_kitty_gallery_counter(
             z_index: GALLERY_CONTROL_Z_INDEX,
             previous_image_id: None,
             width: GALLERY_COUNTER_WIDTH,
-            height: GALLERY_COUNTER_HEIGHT,
+            height: GALLERY_LABEL_HEIGHT,
+            area,
+        },
+        &frame,
+        32,
+        sequence,
+    )
+}
+
+pub(crate) fn write_kitty_gallery_date(
+    out: &mut impl Write,
+    area: ImageArea,
+    date: &str,
+    sequence: &mut Vec<u8>,
+) -> io::Result<()> {
+    let frame = gallery_label_rgba(GALLERY_DATE_WIDTH, date);
+    write_kitty_image(
+        out,
+        KittyFramePlacement {
+            image_id: KITTY_GALLERY_DATE_IMAGE_ID,
+            placement_id: KITTY_GALLERY_DATE_PLACEMENT_ID,
+            z_index: GALLERY_CONTROL_Z_INDEX,
+            previous_image_id: None,
+            width: GALLERY_DATE_WIDTH,
+            height: GALLERY_LABEL_HEIGHT,
             area,
         },
         &frame,
@@ -375,7 +396,8 @@ fn gallery_button_background(width: u32, height: u32, enabled: bool) -> Vec<u8> 
     frame
 }
 
-fn gallery_counter_rgba(width: u32, height: u32, current: usize, total: usize) -> Vec<u8> {
+fn gallery_label_rgba(width: u32, text: &str) -> Vec<u8> {
+    let height = GALLERY_LABEL_HEIGHT;
     let mut frame = vec![0_u8; (width * height * 4) as usize];
     fill_rounded_rect(
         &mut frame,
@@ -391,15 +413,14 @@ fn gallery_counter_rgba(width: u32, height: u32, current: usize, total: usize) -
         [24, 24, 27],
         205,
     );
-    let text = format!("{current}/{total}");
-    let text_width = timer_text_width(&text);
+    let text_width = timer_text_width(text);
     draw_timer_text(
         &mut frame,
         width,
         height,
         width.saturating_sub(text_width) / 2,
         18,
-        &text,
+        text,
     );
     frame
 }
@@ -786,6 +807,15 @@ fn draw_timer_text(frame: &mut [u8], width: u32, height: u32, x: u32, y: u32, te
                 fill_timer_bar(frame, width, height, cursor + 3, y + 20, 4, 4);
                 cursor += 12;
             }
+            b'-' => {
+                fill_timer_bar(frame, width, height, cursor + 2, y + 13, 10, 4);
+                cursor += 14;
+            }
+            b'.' => {
+                fill_timer_bar(frame, width, height, cursor + 3, y + 24, 4, 4);
+                cursor += 10;
+            }
+            b' ' => cursor += 12,
             b'/' => {
                 draw_soft_line(
                     frame,
@@ -811,6 +841,9 @@ fn timer_text_width(text: &str) -> u32 {
         .map(|ch| match ch {
             b'0'..=b'9' => 22,
             b':' => 12,
+            b'-' => 14,
+            b'.' => 10,
+            b' ' => 12,
             b'/' => 16,
             _ => 0,
         })
@@ -1209,11 +1242,11 @@ mod tests {
 
     #[test]
     fn gallery_counter_draws_the_current_and_total_values() {
-        let frame = gallery_counter_rgba(GALLERY_COUNTER_WIDTH, GALLERY_COUNTER_HEIGHT, 3, 12);
+        let frame = gallery_label_rgba(GALLERY_COUNTER_WIDTH, "3/12");
 
         assert_eq!(
             frame.len(),
-            (GALLERY_COUNTER_WIDTH * GALLERY_COUNTER_HEIGHT * 4) as usize
+            (GALLERY_COUNTER_WIDTH * GALLERY_LABEL_HEIGHT * 4) as usize
         );
         assert_eq!(frame[3], 0);
         assert!(

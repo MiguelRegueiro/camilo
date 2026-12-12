@@ -11,21 +11,21 @@ use crate::{
     capture::{
         CameraFrameStatus, CameraStream, CaptureThumbnail, Rgb24Scaler, THUMBNAIL_SIZE,
         VideoRecording, apply_best_camera_mode, audio_input_available, capture_image_paths,
-        frame_len, latest_capture_thumbnail, latest_image_path, load_gallery_image, save_capture,
-        square_thumbnail,
+        frame_len, gallery_photo_date, latest_capture_thumbnail, latest_image_path,
+        load_gallery_image, save_capture, square_thumbnail,
     },
     cli,
-    config::PreviewBackend,
+    config::{GalleryDateFormat, PreviewBackend},
     terminal::{
         CaptureMode, GalleryInputTargets, GalleryLayout, InputTargets, KITTY_COUNTDOWN_IMAGE_ID,
-        KITTY_GALLERY_IMAGE_IDS, KITTY_GALLERY_PLACEMENT_ID, KITTY_IMAGE_IDS,
-        KITTY_NO_MIC_IMAGE_ID, KITTY_PLACEMENT_ID, KITTY_THUMBNAIL_IMAGE_IDS,
+        KITTY_GALLERY_DATE_IMAGE_ID, KITTY_GALLERY_IMAGE_IDS, KITTY_GALLERY_PLACEMENT_ID,
+        KITTY_IMAGE_IDS, KITTY_NO_MIC_IMAGE_ID, KITTY_PLACEMENT_ID, KITTY_THUMBNAIL_IMAGE_IDS,
         KITTY_THUMBNAIL_PLACEMENT_ID, KITTY_TIMER_IMAGE_IDS, KittyFramePlacement, SelfTimer,
         TerminalGuard, clear_screen_and_images, drain_gallery_input_events, drain_input_events,
         draw_sidebar, enable_tmux_passthrough, gallery_layout, image_area_pixel_size, inside_tmux,
         looks_like_kitty, refresh_tmux_pane_origin, spawn_input_thread, ui_layout,
         write_kitty_countdown, write_kitty_delete_image, write_kitty_gallery_close_button,
-        write_kitty_gallery_counter, write_kitty_gallery_next_button,
+        write_kitty_gallery_counter, write_kitty_gallery_date, write_kitty_gallery_next_button,
         write_kitty_gallery_previous_button, write_kitty_mode_pill, write_kitty_no_mic_pill,
         write_kitty_recording_timer, write_kitty_rgb_frame, write_kitty_self_timer_button,
         write_kitty_shutter_button,
@@ -193,7 +193,13 @@ pub(crate) fn run() -> Result<()> {
             }
 
             state.navigate(navigation);
-            render_gallery(state, &mut out, &mut kitty_sequence, &mut layout_dirty)?;
+            render_gallery(
+                state,
+                &config.gallery_date_format,
+                &mut out,
+                &mut kitty_sequence,
+                &mut layout_dirty,
+            )?;
             out.flush()?;
             thread::sleep(Duration::from_millis(8));
             continue;
@@ -554,6 +560,7 @@ pub(crate) fn run() -> Result<()> {
 
 fn render_gallery(
     state: &mut GalleryState,
+    date_format: &GalleryDateFormat,
     out: &mut impl Write,
     kitty_sequence: &mut Vec<u8>,
     layout_dirty: &mut bool,
@@ -613,6 +620,17 @@ fn render_gallery(
     }
     if let Some(area) = layout.close_area {
         write_kitty_gallery_close_button(out, area, kitty_sequence)?;
+    }
+    if let Some(area) = layout.date_area {
+        if let Some(date) = state
+            .paths
+            .get(state.index)
+            .and_then(|path| gallery_photo_date(path))
+        {
+            write_kitty_gallery_date(out, area, &date_format.format(date), kitty_sequence)?;
+        } else {
+            write_kitty_delete_image(out, KITTY_GALLERY_DATE_IMAGE_ID)?;
+        }
     }
     if let Some(area) = layout.counter_area
         && !state.paths.is_empty()

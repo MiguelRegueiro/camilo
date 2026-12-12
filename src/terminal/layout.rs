@@ -64,6 +64,7 @@ pub(crate) struct GalleryLayout {
     pub(crate) close_button: Option<Rect>,
     pub(crate) close_area: Option<ImageArea>,
     pub(crate) counter_area: Option<ImageArea>,
+    pub(crate) date_area: Option<ImageArea>,
 }
 
 pub(crate) fn ui_layout(source_width: u32, source_height: u32) -> UiLayout {
@@ -126,6 +127,10 @@ pub(crate) fn ui_layout(source_width: u32, source_height: u32) -> UiLayout {
 
 pub(crate) fn gallery_layout() -> GalleryLayout {
     let (cols, rows) = terminal::size().unwrap_or((80, 24));
+    gallery_layout_for_size(cols, rows)
+}
+
+fn gallery_layout_for_size(cols: u16, rows: u16) -> GalleryLayout {
     let image_area = ImageArea {
         x: 0,
         y: 0,
@@ -166,6 +171,16 @@ pub(crate) fn gallery_layout() -> GalleryLayout {
         rows: 2,
     });
 
+    let date_cols = 16;
+    let date_x = cols.saturating_sub(date_cols) / 2;
+    let date_fits = date_x >= navigation_cols + 1 && cols - date_x >= date_cols + close_cols + 1;
+    let date_area = (date_fits && rows >= 6).then_some(ImageArea {
+        x: date_x,
+        y: 1,
+        cols: date_cols,
+        rows: 2,
+    });
+
     GalleryLayout {
         image_area,
         previous_button,
@@ -175,6 +190,7 @@ pub(crate) fn gallery_layout() -> GalleryLayout {
         close_button,
         close_area: close_button.map(rect_image_area),
         counter_area,
+        date_area,
     }
 }
 
@@ -451,6 +467,22 @@ fn terminal_pixel_size(cols: u16, rows: u16) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gallery_date_mirrors_the_counter_without_overlapping_controls() {
+        let layout = gallery_layout_for_size(30, 6);
+        let date = layout.date_area.unwrap();
+        let counter = layout.counter_area.unwrap();
+        let close = layout.close_button.unwrap();
+        let previous = layout.previous_button.unwrap();
+
+        assert_eq!(date.x * 2 + date.cols, counter.x * 2 + counter.cols);
+        assert_eq!(date.y, 6 - counter.y - counter.rows);
+        assert!(date.x + date.cols <= close.x);
+        assert!(previous.x + previous.cols <= date.x);
+        assert!(gallery_layout_for_size(29, 6).date_area.is_none());
+        assert!(gallery_layout_for_size(30, 5).date_area.is_none());
+    }
 
     #[test]
     fn capture_hitbox_matches_shutter_image_area() {

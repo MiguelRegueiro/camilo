@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Gallery photo dates with a configurable format that defaults to `DD-MM-YYYY`.
+
 ### Fixed
 
 - Fixed stretched gallery close button on terminals with taller cells.

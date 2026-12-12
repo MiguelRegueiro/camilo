@@ -423,6 +423,7 @@ mod tests {
             close_button: Some(close),
             close_area: None,
             counter_area: None,
+            date_area: None,
         };
         let mut navigation = 0;
         let mut close_requested = false;

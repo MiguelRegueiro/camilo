@@ -17,6 +17,7 @@ pub(crate) use latest_capture_thumbnail::{
     CaptureThumbnail, THUMBNAIL_SIZE, capture_image_paths, latest_capture_thumbnail,
     latest_image_path, load_gallery_image, square_thumbnail,
 };
+pub(crate) use media_path::gallery_photo_date;
 pub(crate) use photo_capture::save_capture;
 pub(crate) use rgb_frame::{Rgb24Scaler, frame_len};
 pub(crate) use video_recording::{VideoRecording, audio_input_available};

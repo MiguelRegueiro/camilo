@@ -1,6 +1,7 @@
 use std::{env, fs, io::ErrorKind, path::PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
+use time::Date;
 
 pub(crate) const DEFAULT_WIDTH: u32 = 1920;
 pub(crate) const DEFAULT_HEIGHT: u32 = 1080;
@@ -27,6 +28,49 @@ impl PreviewBackend {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct GalleryDateFormat(String);
+
+impl Default for GalleryDateFormat {
+    fn default() -> Self {
+        Self("DD-MM-YYYY".to_owned())
+    }
+}
+
+impl GalleryDateFormat {
+    fn parse(value: String) -> Option<Self> {
+        let mut remaining = value.as_str();
+        let mut seen = [false; 3];
+        for position in 0..3 {
+            if position > 0 {
+                remaining = remaining
+                    .strip_prefix(['-', '/', '.', ' '])
+                    .unwrap_or(remaining);
+            }
+            let (index, rest) =
+                ["DD", "MM", "YYYY"]
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, token)| {
+                        remaining.strip_prefix(token).map(|rest| (index, rest))
+                    })?;
+            if seen[index] {
+                return None;
+            }
+            seen[index] = true;
+            remaining = rest;
+        }
+        remaining.is_empty().then_some(Self(value))
+    }
+
+    pub(crate) fn format(&self, date: Date) -> String {
+        self.0
+            .replace("DD", &format!("{:02}", date.day()))
+            .replace("MM", &format!("{:02}", u8::from(date.month())))
+            .replace("YYYY", &format!("{:04}", date.year()))
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct Config {
     pub(crate) device: String,
     pub(crate) width: u32,
@@ -42,6 +86,7 @@ pub(crate) struct Config {
     pub(crate) mirror_horizontal: bool,
     pub(crate) picture_dir: PathBuf,
     pub(crate) video_dir: PathBuf,
+    pub(crate) gallery_date_format: GalleryDateFormat,
     pub(crate) audio: bool,
     pub(crate) audio_input: String,
 }
@@ -63,6 +108,7 @@ impl Default for Config {
             mirror_horizontal: true,
             picture_dir: default_picture_dir(),
             video_dir: default_video_dir(),
+            gallery_date_format: GalleryDateFormat::default(),
             audio: true,
             audio_input: DEFAULT_AUDIO_INPUT.to_string(),
         }
@@ -133,6 +179,14 @@ fn apply_config_text(config: &mut Config, text: &str) -> Result<()> {
             }
             "picture_dir" => config.picture_dir = parse_config_path(value, line_number, key)?,
             "video_dir" => config.video_dir = parse_config_path(value, line_number, key)?,
+            "gallery_date_format" => {
+                let value = parse_config_string(value, line_number, key)?;
+                config.gallery_date_format = GalleryDateFormat::parse(value).ok_or_else(|| {
+                    anyhow!(
+                        "line {line_number}: `{key}` expects DD, MM, and YYYY once each, +                         optionally separated by a dash, slash, dot, or space"
+                    )
+                })?;
+            }
             "audio" => config.audio = parse_config_bool(value, line_number, key)?,
             "audio_input" => config.audio_input = parse_config_string(value, line_number, key)?,
             "" => bail!("line {line_number}: empty config key"),
@@ -283,6 +337,38 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use time::Month;
+
+    #[test]
+    fn gallery_date_format_defaults_to_day_first_and_accepts_custom_patterns() {
+        let date = Date::from_calendar_date(2026, Month::February, 3).unwrap();
+        let mut config = Config::default();
+        assert_eq!(config.gallery_date_format.format(date), "03-02-2026");
+
+        for (pattern, expected) in [
+            ("YYYY-MM-DD", "2026-02-03"),
+            ("MM-DD-YYYY", "02-03-2026"),
+            ("YYYY/MM/DD", "2026/02/03"),
+            ("DD.MM YYYY", "03.02 2026"),
+            ("YYYYMMDD", "20260203"),
+        ] {
+            apply_config_text(&mut config, &format!("gallery_date_format = \"{pattern}\""))
+                .expect("gallery date format should parse");
+            assert_eq!(config.gallery_date_format.format(date), expected);
+        }
+    }
+
+    #[test]
+    fn gallery_date_format_rejects_repeated_missing_or_unsupported_parts() {
+        for pattern in ["DD-DD-YYYY", "DD-MM", "YYYY:MM:DD", "YYYY-MM-DD-"] {
+            let error = apply_config_text(
+                &mut Config::default(),
+                &format!("gallery_date_format = \"{pattern}\""),
+            )
+            .expect_err("invalid gallery date format should fail");
+            assert!(error.to_string().contains("line 1: `gallery_date_format`"));
+        }
+    }
 
     #[test]
     fn config_file_applies_horizontal_mirror() {

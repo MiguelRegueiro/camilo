@@ -66,6 +66,7 @@ video_dir = "~/Videos/Camera"
 # fps = 30
 # preview_backend = "auto" # auto | v4l2 | ffmpeg
 # mirror_horizontal = true
+# gallery_date_format = "DD-MM-YYYY"
 # audio = true
 # audio_input = "default"
 ```
@@ -74,6 +75,11 @@ By default, photos go to `Pictures/Camera` and videos go to `Videos/Camera`
 using the user's XDG media directories when available. Filenames look like
 `Photo from YYYY-MM-DD HH-MM-SS.microseconds.jpg` and
 `Recording from YYYY-MM-DD HH-MM-SS.microseconds.mp4`.
+
+Gallery dates default to `DD-MM-YYYY`. Use `DD`, `MM`, and `YYYY` once each
+in any order, with optional dashes, slashes, dots, or spaces between them.
+For example, set `gallery_date_format = "MM-DD-YYYY"` or
+`gallery_date_format = "YYYY/MM/DD"`.
 
 <details>
 <summary><strong>Controls</strong></summary>

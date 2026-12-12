@@ -138,17 +138,18 @@ fn gallery_layout_for_size(cols: u16, rows: u16) -> GalleryLayout {
         rows: rows.max(1),
     };
 
+    let side_inset = (cols / 60).clamp(1, 3);
     let navigation_rows = 3.min(rows);
     let navigation_cols = 6.min(cols / 3);
     let show_navigation = cols >= 18 && rows >= 6;
     let previous_button = show_navigation.then_some(Rect {
-        x: 1,
+        x: side_inset,
         y: rows.saturating_sub(navigation_rows) / 2,
         cols: navigation_cols,
         rows: navigation_rows,
     });
     let next_button = show_navigation.then_some(Rect {
-        x: cols.saturating_sub(navigation_cols + 1),
+        x: cols.saturating_sub(navigation_cols + side_inset),
         y: rows.saturating_sub(navigation_rows) / 2,
         cols: navigation_cols,
         rows: navigation_rows,
@@ -157,7 +158,7 @@ fn gallery_layout_for_size(cols: u16, rows: u16) -> GalleryLayout {
     let close_cols = 6.min(cols);
     let close_rows = 3.min(rows);
     let close_button = (cols >= 9 && rows >= 4).then_some(Rect {
-        x: cols.saturating_sub(close_cols + 1),
+        x: cols.saturating_sub(close_cols + side_inset),
         y: 1,
         cols: close_cols,
         rows: close_rows,
@@ -173,7 +174,8 @@ fn gallery_layout_for_size(cols: u16, rows: u16) -> GalleryLayout {
 
     let date_cols = 16;
     let date_x = cols.saturating_sub(date_cols) / 2;
-    let date_fits = date_x >= navigation_cols + 1 && cols - date_x >= date_cols + close_cols + 1;
+    let date_fits = date_x >= navigation_cols + side_inset
+        && cols - date_x >= date_cols + close_cols + side_inset;
     let date_area = (date_fits && rows >= 6).then_some(ImageArea {
         x: date_x,
         y: 1,
@@ -467,6 +469,23 @@ fn terminal_pixel_size(cols: u16, rows: u16) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gallery_side_controls_have_more_room_in_wide_terminals() {
+        for (cols, expected_inset) in [(18, 1), (100, 1), (150, 2), (210, 3), (300, 3)] {
+            let layout = gallery_layout_for_size(cols, 40);
+            let previous = layout.previous_button.unwrap();
+            let next = layout.next_button.unwrap();
+            let close = layout.close_button.unwrap();
+
+            assert_eq!(previous.x, expected_inset);
+            assert_eq!(cols - next.x - next.cols, expected_inset);
+            assert_eq!(cols - close.x - close.cols, expected_inset);
+            assert_eq!(layout.previous_area, Some(rect_image_area(previous)));
+            assert_eq!(layout.next_area, Some(rect_image_area(next)));
+            assert_eq!(layout.close_area, Some(rect_image_area(close)));
+        }
+    }
 
     #[test]
     fn gallery_date_mirrors_the_counter_without_overlapping_controls() {

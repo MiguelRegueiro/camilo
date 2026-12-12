@@ -78,19 +78,6 @@ impl GalleryState {
             dirty: true,
         })
     }
-
-    fn navigate(&mut self, offset: isize) {
-        let last_index = self.paths.len().saturating_sub(1);
-        let next_index = if offset.is_negative() {
-            self.index.saturating_sub(offset.unsigned_abs())
-        } else {
-            self.index.saturating_add(offset as usize).min(last_index)
-        };
-        if next_index != self.index {
-            self.index = next_index;
-            self.dirty = true;
-        }
-    }
 }
 
 pub(crate) fn run() -> Result<()> {
@@ -162,13 +149,14 @@ pub(crate) fn run() -> Result<()> {
         collect_finished_recordings(&mut pending_recording_stops)?;
 
         if let Some(state) = gallery.as_mut() {
-            let mut navigation = 0;
+            let mut index = state.index;
             let mut close_requested = false;
             if drain_gallery_input_events(
                 &stop_rx,
                 state.layout,
                 GalleryInputTargets {
-                    navigation: &mut navigation,
+                    index: &mut index,
+                    last_index: state.paths.len().saturating_sub(1),
                     close_requested: &mut close_requested,
                     layout_dirty: &mut layout_dirty,
                 },
@@ -192,7 +180,8 @@ pub(crate) fn run() -> Result<()> {
                 continue;
             }
 
-            state.navigate(navigation);
+            state.dirty |= index != state.index;
+            state.index = index;
             render_gallery(
                 state,
                 &config.gallery_date_format,
@@ -748,14 +737,10 @@ mod tests {
     }
 
     #[test]
-    fn gallery_starts_at_newest_image_and_stops_at_ends() {
+    fn gallery_starts_at_newest_image() {
         let paths = vec![PathBuf::from("first.jpg"), PathBuf::from("last.jpg")];
-        let mut gallery = GalleryState::new(paths).expect("gallery should open");
+        let gallery = GalleryState::new(paths).expect("gallery should open");
 
-        assert_eq!(gallery.index, 1);
-        gallery.navigate(-10);
-        assert_eq!(gallery.index, 0);
-        gallery.navigate(10);
         assert_eq!(gallery.index, 1);
     }
 

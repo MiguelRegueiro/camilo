@@ -4,6 +4,8 @@ use crossterm::event::{self, Event, KeyCode, MouseButton, MouseEventKind};
 
 use super::layout::{GalleryLayout, UiLayout};
 
+const GALLERY_PAGE_STEP: isize = 10;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CaptureMode {
     Photo,
@@ -50,58 +52,70 @@ impl SelfTimer {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum InputEvent {
     Quit,
-    Previous,
-    Next,
+    Navigate(GalleryNavigation),
     Close,
     Click { x: u16, y: u16 },
     Resize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum GalleryNavigation {
+    Step(isize),
+    First,
+    Last,
+}
+
+impl GalleryNavigation {
+    fn apply(self, index: &mut usize, last_index: usize) {
+        *index = match self {
+            Self::Step(offset) => index.saturating_add_signed(offset).min(last_index),
+            Self::First => 0,
+            Self::Last => last_index,
+        };
+    }
 }
 
 pub(crate) fn spawn_input_thread() -> mpsc::Receiver<InputEvent> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         loop {
-            match event::read() {
-                Ok(Event::Key(key)) => {
-                    let event = match key.code {
-                        KeyCode::Char('q') => Some(InputEvent::Quit),
-                        KeyCode::Left => Some(InputEvent::Previous),
-                        KeyCode::Right => Some(InputEvent::Next),
-                        KeyCode::Esc => Some(InputEvent::Close),
-                        _ => None,
-                    };
-                    if let Some(event) = event
-                        && tx.send(event).is_err()
-                    {
-                        break;
+            let input = match event::read() {
+                Ok(Event::Key(key)) => match key.code {
+                    KeyCode::Char('q') => Some(InputEvent::Quit),
+                    KeyCode::Left => Some(InputEvent::Navigate(GalleryNavigation::Step(-1))),
+                    KeyCode::Right => Some(InputEvent::Navigate(GalleryNavigation::Step(1))),
+                    KeyCode::Home => Some(InputEvent::Navigate(GalleryNavigation::First)),
+                    KeyCode::End => Some(InputEvent::Navigate(GalleryNavigation::Last)),
+                    KeyCode::PageUp => Some(InputEvent::Navigate(GalleryNavigation::Step(
+                        -GALLERY_PAGE_STEP,
+                    ))),
+                    KeyCode::PageDown => Some(InputEvent::Navigate(GalleryNavigation::Step(
+                        GALLERY_PAGE_STEP,
+                    ))),
+                    KeyCode::Esc => Some(InputEvent::Close),
+                    _ => None,
+                },
+                Ok(Event::Mouse(mouse)) => match mouse.kind {
+                    MouseEventKind::Down(MouseButton::Left) => Some(InputEvent::Click {
+                        x: mouse.column,
+                        y: mouse.row,
+                    }),
+                    MouseEventKind::ScrollUp => {
+                        Some(InputEvent::Navigate(GalleryNavigation::Step(-1)))
                     }
-                    if event == Some(InputEvent::Quit) {
-                        break;
+                    MouseEventKind::ScrollDown => {
+                        Some(InputEvent::Navigate(GalleryNavigation::Step(1)))
                     }
-                }
-                Ok(Event::Mouse(mouse))
-                    if mouse.kind == MouseEventKind::Down(MouseButton::Left) =>
-                {
-                    if tx
-                        .send(InputEvent::Click {
-                            x: mouse.column,
-                            y: mouse.row,
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                Ok(Event::Resize(_, _)) => {
-                    if tx.send(InputEvent::Resize).is_err() {
-                        break;
-                    }
-                }
-                Ok(_) => {}
-                Err(_) => {
-                    let _ = tx.send(InputEvent::Quit);
-                    break;
-                }
+                    _ => None,
+                },
+                Ok(Event::Resize(_, _)) => Some(InputEvent::Resize),
+                Ok(_) => None,
+                Err(_) => Some(InputEvent::Quit),
+            };
+            if let Some(input) = input
+                && (tx.send(input).is_err() || input == InputEvent::Quit)
+            {
+                break;
             }
         }
     });
@@ -128,7 +142,7 @@ pub(crate) fn drain_input_events(
         match event {
             InputEvent::Quit => should_quit = true,
             InputEvent::Resize => *targets.layout_dirty = true,
-            InputEvent::Previous | InputEvent::Next | InputEvent::Close => {}
+            InputEvent::Navigate(_) | InputEvent::Close => {}
             InputEvent::Click { x, y } => {
                 if layout
                     .and_then(|layout| layout.capture_button)
@@ -163,7 +177,8 @@ pub(crate) fn drain_input_events(
 }
 
 pub(crate) struct GalleryInputTargets<'a> {
-    pub(crate) navigation: &'a mut isize,
+    pub(crate) index: &'a mut usize,
+    pub(crate) last_index: usize,
     pub(crate) close_requested: &'a mut bool,
     pub(crate) layout_dirty: &'a mut bool,
 }
@@ -177,8 +192,7 @@ pub(crate) fn drain_gallery_input_events(
     while let Ok(event) = rx.try_recv() {
         match event {
             InputEvent::Quit => should_quit = true,
-            InputEvent::Previous => *targets.navigation -= 1,
-            InputEvent::Next => *targets.navigation += 1,
+            InputEvent::Navigate(navigation) => navigation.apply(targets.index, targets.last_index),
             InputEvent::Close => *targets.close_requested = true,
             InputEvent::Resize => *targets.layout_dirty = true,
             InputEvent::Click { x, y } => {
@@ -191,12 +205,12 @@ pub(crate) fn drain_gallery_input_events(
                     .and_then(|layout| layout.previous_button)
                     .is_some_and(|button| button.contains(x, y))
                 {
-                    *targets.navigation -= 1;
+                    GalleryNavigation::Step(-1).apply(targets.index, targets.last_index);
                 } else if layout
                     .and_then(|layout| layout.next_button)
                     .is_some_and(|button| button.contains(x, y))
                 {
-                    *targets.navigation += 1;
+                    GalleryNavigation::Step(1).apply(targets.index, targets.last_index);
                 }
             }
         }
@@ -425,10 +439,11 @@ mod tests {
             counter_area: None,
             date_area: None,
         };
-        let mut navigation = 0;
+        let mut index = 1;
         let mut close_requested = false;
         let mut layout_dirty = false;
-        tx.send(InputEvent::Previous).unwrap();
+        tx.send(InputEvent::Navigate(GalleryNavigation::Step(-1)))
+            .unwrap();
         tx.send(InputEvent::Click { x: 36, y: 9 }).unwrap();
         tx.send(InputEvent::Click { x: 36, y: 2 }).unwrap();
         tx.send(InputEvent::Resize).unwrap();
@@ -437,13 +452,44 @@ mod tests {
             &rx,
             Some(layout),
             GalleryInputTargets {
-                navigation: &mut navigation,
+                index: &mut index,
+                last_index: 2,
                 close_requested: &mut close_requested,
                 layout_dirty: &mut layout_dirty,
             },
         ));
-        assert_eq!(navigation, 0);
+        assert_eq!(index, 1);
         assert!(close_requested);
         assert!(layout_dirty);
+    }
+
+    #[test]
+    fn gallery_navigation_applies_jumps_in_order_and_stops_at_each_end() {
+        use GalleryNavigation::{First, Last, Step};
+
+        let (tx, rx) = mpsc::channel();
+        let mut index = 15;
+        for (events, expected) in [
+            (&[Step(-GALLERY_PAGE_STEP)][..], 5),
+            (&[First, Step(-1), Step(1)], 1),
+            (&[Step(GALLERY_PAGE_STEP)], 11),
+            (&[Last, Step(1), Step(-1)], 19),
+            (&[Step(GALLERY_PAGE_STEP)], 20),
+        ] {
+            for &navigation in events {
+                tx.send(InputEvent::Navigate(navigation)).unwrap();
+            }
+            assert!(!drain_gallery_input_events(
+                &rx,
+                None,
+                GalleryInputTargets {
+                    index: &mut index,
+                    last_index: 20,
+                    close_requested: &mut false,
+                    layout_dirty: &mut false,
+                },
+            ));
+            assert_eq!(index, expected);
+        }
     }
 }

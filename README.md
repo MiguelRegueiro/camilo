@@ -88,7 +88,9 @@ For example, set `gallery_date_format = "MM-DD-YYYY"` or
 - Click the mode switch to toggle photo/video mode
 - Click the timer control to cycle the self-timer
 - Click the latest photo thumbnail to open the gallery
-- Use the gallery arrows or the left/right arrow keys to browse photos
+- Use the gallery arrows, left/right arrow keys, or mouse wheel to browse one photo at a time
+- Use Page Up and Page Down to jump 10 photos toward older and newer photos, respectively
+- Press Home for the oldest photo or End for the newest
 - Press `Esc` or click the close button to leave the gallery
 - Press `q` to quit
 

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Gallery photo dates with a configurable format that defaults to `DD-MM-YYYY`.
+- Gallery navigation with Home, End, Page Up, Page Down, and the mouse wheel.
 
 ### Fixed
 

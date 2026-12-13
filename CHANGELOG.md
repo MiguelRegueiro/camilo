@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Gallery photo dates with a configurable format that defaults to `DD-MM-YYYY`.
 - Gallery navigation with Home, End, Page Up, Page Down, and the mouse wheel.
 - Delete photos from the gallery with a confirmation prompt.
+- Press Space to take a photo or start and stop video recording.
 
 ### Fixed
 

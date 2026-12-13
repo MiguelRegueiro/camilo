@@ -1,6 +1,6 @@
 use std::{sync::mpsc, thread};
 
-use crossterm::event::{self, Event, KeyCode, MouseButton, MouseEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 
 use super::layout::{GalleryLayout, UiLayout, gallery_delete_dialog_buttons};
 
@@ -52,6 +52,7 @@ impl SelfTimer {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum InputEvent {
     Quit,
+    Capture,
     Navigate(GalleryNavigation),
     Close,
     Delete,
@@ -84,6 +85,11 @@ pub(crate) fn spawn_input_thread() -> mpsc::Receiver<InputEvent> {
             let input = match event::read() {
                 Ok(Event::Key(key)) => match key.code {
                     KeyCode::Char('q') => Some(InputEvent::Quit),
+                    KeyCode::Char(' ')
+                        if key.kind == KeyEventKind::Press && key.modifiers.is_empty() =>
+                    {
+                        Some(InputEvent::Capture)
+                    }
                     KeyCode::Left => Some(InputEvent::Navigate(GalleryNavigation::Step(-1))),
                     KeyCode::Right => Some(InputEvent::Navigate(GalleryNavigation::Step(1))),
                     KeyCode::Home => Some(InputEvent::Navigate(GalleryNavigation::First)),
@@ -145,6 +151,7 @@ pub(crate) fn drain_input_events(
     while let Ok(event) = rx.try_recv() {
         match event {
             InputEvent::Quit => should_quit = true,
+            InputEvent::Capture => *targets.capture_requested = true,
             InputEvent::Resize => *targets.layout_dirty = true,
             InputEvent::Navigate(_)
             | InputEvent::Close
@@ -254,7 +261,7 @@ pub(crate) fn drain_gallery_input_events(
             InputEvent::Delete if layout.is_some_and(|layout| layout.delete_button.is_some()) => {
                 *targets.delete_action = Some(GalleryDeleteAction::Open);
             }
-            InputEvent::Delete | InputEvent::Confirm => {}
+            InputEvent::Capture | InputEvent::Delete | InputEvent::Confirm => {}
             InputEvent::Resize => *targets.layout_dirty = true,
             InputEvent::Click { x, y } => {
                 if layout

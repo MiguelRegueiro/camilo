@@ -19,6 +19,7 @@ time = { version = "0.3", default-features = false, features = [
     "local-offset",
     "std",
 ] }
+trash = "5.4"
 zune-jpeg = "0.5.15"
 
 [target.'cfg(not(target_os = "freebsd"))'.dependencies]

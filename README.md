@@ -91,7 +91,9 @@ For example, set `gallery_date_format = "MM-DD-YYYY"` or
 - Use the gallery arrows, left/right arrow keys, or mouse wheel to browse one photo at a time
 - Use Page Up and Page Down to jump 10 photos toward older and newer photos, respectively
 - Press Home for the oldest photo or End for the newest
-- Click the trash button or press Delete to open the permanent deletion prompt. Choose Delete to confirm or Cancel to keep the photo.
+- Click the trash button or press `d` or Delete to move a photo to Trash after confirmation
+- Press `D` or Shift+Delete to open the permanent deletion prompt
+- In either prompt, use Left or Right to select a button, Enter to activate it, or Esc to cancel
 - Press `Esc` or click the close button to leave the gallery
 - Press `q` to quit
 

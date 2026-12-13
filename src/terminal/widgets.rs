@@ -1,12 +1,12 @@
 use std::{io, io::Write};
 
 use super::{
-    input::{CaptureMode, GalleryDeleteDialog, SelfTimer},
+    input::{CaptureMode, GalleryDeleteDialog, GalleryDeleteMode, GalleryDirection, SelfTimer},
     kitty_graphics::{
         KITTY_COUNTDOWN_IMAGE_ID, KITTY_COUNTDOWN_PLACEMENT_ID, KITTY_GALLERY_CLOSE_IMAGE_ID,
         KITTY_GALLERY_CLOSE_PLACEMENT_ID, KITTY_GALLERY_COUNTER_IMAGE_ID,
         KITTY_GALLERY_COUNTER_PLACEMENT_ID, KITTY_GALLERY_DATE_IMAGE_ID,
-        KITTY_GALLERY_DATE_PLACEMENT_ID, KITTY_GALLERY_DELETE_DIALOG_IMAGE_ID,
+        KITTY_GALLERY_DATE_PLACEMENT_ID, KITTY_GALLERY_DELETE_DIALOG_IMAGE_IDS,
         KITTY_GALLERY_DELETE_DIALOG_PLACEMENT_ID, KITTY_GALLERY_DELETE_IMAGE_ID,
         KITTY_GALLERY_DELETE_PLACEMENT_ID, KITTY_GALLERY_NEXT_IMAGE_ID,
         KITTY_GALLERY_NEXT_PLACEMENT_ID, KITTY_GALLERY_PREVIOUS_IMAGE_ID,
@@ -16,8 +16,8 @@ use super::{
         KITTY_TIMER_PLACEMENT_ID, KittyFramePlacement, write_kitty_image,
     },
     layout::{
-        ImageArea, Rect, UiLayout, gallery_delete_dialog_buttons, image_area_pixel_size,
-        rect_image_area,
+        GALLERY_DIALOG_CONTENT_ROWS, ImageArea, Rect, UiLayout, gallery_delete_dialog_buttons,
+        image_area_pixel_size, rect_image_area,
     },
     raster::*,
 };
@@ -342,17 +342,24 @@ pub(crate) fn write_kitty_gallery_delete_dialog(
     out: &mut impl Write,
     area: ImageArea,
     dialog: GalleryDeleteDialog,
+    previous_image_id: Option<u32>,
     sequence: &mut Vec<u8>,
-) -> io::Result<()> {
+) -> io::Result<u32> {
+    let [first, second] = KITTY_GALLERY_DELETE_DIALOG_IMAGE_IDS;
+    let image_id = if previous_image_id == Some(first) {
+        second
+    } else {
+        first
+    };
     let (width, height) = image_area_pixel_size(area);
     let frame = gallery_delete_dialog_rgba(area, width, height, dialog);
     write_kitty_image(
         out,
         KittyFramePlacement {
-            image_id: KITTY_GALLERY_DELETE_DIALOG_IMAGE_ID,
+            image_id,
             placement_id: KITTY_GALLERY_DELETE_DIALOG_PLACEMENT_ID,
             z_index: GALLERY_CONTROL_Z_INDEX + 1,
-            previous_image_id: None,
+            previous_image_id,
             width,
             height,
             area,
@@ -360,7 +367,8 @@ pub(crate) fn write_kitty_gallery_delete_dialog(
         &frame,
         32,
         sequence,
-    )
+    )?;
+    Ok(image_id)
 }
 
 fn gallery_delete_dialog_rgba(
@@ -371,6 +379,8 @@ fn gallery_delete_dialog_rgba(
 ) -> Vec<u8> {
     let pixel_x = |col| u32::from(col) * width / u32::from(area.cols);
     let pixel_y = |row| u32::from(row) * height / u32::from(area.rows);
+    let panel_inset = pixel_y(area.rows.saturating_sub(GALLERY_DIALOG_CONTENT_ROWS)) / 4;
+    let panel_height = height - panel_inset * 2;
     let mut frame = vec![0; (width * height * 4) as usize];
     fill_rounded_rect(
         &mut frame,
@@ -378,16 +388,31 @@ fn gallery_delete_dialog_rgba(
         height,
         RoundedRect {
             x: 0.0,
-            y: 0.0,
+            y: f64::from(panel_inset),
             width: f64::from(width),
-            height: f64::from(height),
-            radius: 18.0_f64.min(f64::from(width.min(height)) / 2.0),
+            height: f64::from(panel_height),
+            radius: 18.0_f64.min(f64::from(width.min(panel_height)) / 2.0),
         },
         [24, 24, 27],
         244,
     );
-    let (cancel, delete) = gallery_delete_dialog_buttons(area);
-    let confirming = dialog == GalleryDeleteDialog::Confirm;
+    let (delete, cancel) = gallery_delete_dialog_buttons(area);
+    let (title, confirmation) = match dialog {
+        GalleryDeleteDialog::Confirm(GalleryDeleteMode::Trash, focus) => (
+            DeleteDialogLabel::TrashTitle,
+            Some((DeleteDialogLabel::Trash, focus)),
+        ),
+        GalleryDeleteDialog::Confirm(GalleryDeleteMode::Permanent, focus) => (
+            DeleteDialogLabel::Title,
+            Some((DeleteDialogLabel::Delete, focus)),
+        ),
+        GalleryDeleteDialog::Failed(GalleryDeleteMode::Trash) => {
+            (DeleteDialogLabel::TrashFailed, None)
+        }
+        GalleryDeleteDialog::Failed(GalleryDeleteMode::Permanent) => {
+            (DeleteDialogLabel::Failed, None)
+        }
+    };
     let header_height = pixel_y(cancel.y - area.y);
     let text_scale = (f64::from(width) / 200.0)
         .min(f64::from(header_height) / 56.0)
@@ -396,50 +421,28 @@ fn gallery_delete_dialog_rgba(
         &mut frame,
         width,
         height,
-        (
-            width / 2,
-            if confirming {
-                header_height / 3 + header_height / 18
-            } else {
-                header_height / 2
-            },
-        ),
-        if confirming {
-            DeleteDialogLabel::Title
-        } else {
-            DeleteDialogLabel::Failed
-        },
+        (width / 2, (header_height + panel_inset) / 2),
+        title,
         [250, 250, 250],
         text_scale,
     );
-    if confirming {
-        draw_dialog_text(
-            &mut frame,
-            width,
-            height,
-            (width / 2, header_height * 3 / 4),
-            DeleteDialogLabel::Warning,
-            [207, 207, 214],
-            text_scale,
-        );
-    }
-
-    for (button, label, background, opacity) in [
-        (
-            cancel,
-            if confirming {
-                DeleteDialogLabel::Cancel
-            } else {
-                DeleteDialogLabel::Ok
-            },
-            [76, 77, 84],
-            245,
-        ),
-        (delete, DeleteDialogLabel::Delete, [190, 32, 38], 245),
-    ]
-    .into_iter()
-    .take(if confirming { 2 } else { 1 })
-    {
+    let cancel_label = if confirmation.is_some() {
+        DeleteDialogLabel::Cancel
+    } else {
+        DeleteDialogLabel::Ok
+    };
+    let cancel_focused = !confirmation.is_some_and(|(_, focus)| focus == GalleryDirection::Left);
+    let buttons = [(cancel, cancel_label, [76, 77, 84], cancel_focused)]
+        .into_iter()
+        .chain(confirmation.map(|(label, focus)| {
+            (
+                delete,
+                label,
+                [190, 32, 38],
+                focus == GalleryDirection::Left,
+            )
+        }));
+    for (button, label, background, focused) in buttons {
         if button.cols == 0 || button.rows == 0 {
             continue;
         }
@@ -447,20 +450,22 @@ fn gallery_delete_dialog_rgba(
         let y = pixel_y(button.y - area.y);
         let w = pixel_x(button.x - area.x + button.cols) - x;
         let h = pixel_y(button.y - area.y + button.rows) - y;
-        fill_rounded_rect(
-            &mut frame,
-            width,
-            height,
-            RoundedRect {
-                x: f64::from(x),
-                y: f64::from(y),
-                width: f64::from(w),
-                height: f64::from(h),
-                radius: 12.0_f64.min(f64::from(w.min(h)) / 2.0),
-            },
-            background,
-            opacity,
-        );
+        let mut shape = RoundedRect {
+            x: f64::from(x),
+            y: f64::from(y),
+            width: f64::from(w),
+            height: f64::from(h),
+            radius: 12.0_f64.min(f64::from(w.min(h)) / 2.0),
+        };
+        if focused && w.min(h) >= 6 {
+            fill_rounded_rect(&mut frame, width, height, shape, [225, 225, 230], 255);
+            shape.x += 2.0;
+            shape.y += 2.0;
+            shape.width -= 4.0;
+            shape.height -= 4.0;
+            shape.radius -= 2.0;
+        }
+        fill_rounded_rect(&mut frame, width, height, shape, background, 255);
         draw_dialog_text(
             &mut frame,
             width,
@@ -468,20 +473,34 @@ fn gallery_delete_dialog_rgba(
             (x + w / 2, y + h / 2),
             label,
             [243, 244, 246],
-            text_scale.min(f64::from(h) / 28.0).min(f64::from(w) / 64.0),
+            text_scale
+                .min(f64::from(h) / 28.0)
+                .min(f64::from(w) / label.button_width()),
         );
     }
     frame
 }
 
 // The atlas contains antialiased Roboto labels in this order at 200 × 28 pixels apiece.
+#[derive(Clone, Copy)]
 enum DeleteDialogLabel {
-    Title,   // Delete this photo?
-    Warning, // This can’t be undone.
-    Failed,  // Couldn’t delete photo
+    Title,  // Delete permanently?
+    Failed, // Couldn’t delete photo
     Cancel,
     Delete,
     Ok,
+    TrashTitle,  // Move photo to Trash?
+    TrashFailed, // Couldn’t move to Trash
+    Trash,       // Move to Trash
+}
+
+impl DeleteDialogLabel {
+    fn button_width(self) -> f64 {
+        match self {
+            Self::Trash => 128.0,
+            _ => 64.0,
+        }
+    }
 }
 
 fn draw_dialog_text(
@@ -496,7 +515,7 @@ fn draw_dialog_text(
     const LABEL_WIDTH: u32 = 200;
     const LABEL_HEIGHT: u32 = 28;
     const LABEL_SIZE: usize = (LABEL_WIDTH * LABEL_HEIGHT) as usize;
-    const ATLAS: &[u8; LABEL_SIZE * 6] = include_bytes!("../../assets/gallery-delete-labels.alpha");
+    const ATLAS: &[u8; LABEL_SIZE * 8] = include_bytes!("../../assets/gallery-delete-labels.alpha");
     let start = label as usize * LABEL_SIZE;
     let label_width = (f64::from(LABEL_WIDTH) * scale).round() as u32;
     let label_height = (f64::from(LABEL_HEIGHT) * scale).round() as u32;

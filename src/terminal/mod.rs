@@ -10,15 +10,15 @@ pub(crate) use env::{
     enable_tmux_passthrough, inside_tmux, looks_like_kitty, refresh_tmux_pane_origin,
 };
 pub(crate) use input::{
-    CaptureMode, GalleryDeleteAction, GalleryDeleteDialog, GalleryInputTargets, InputTargets,
-    SelfTimer, drain_gallery_input_events, drain_input_events, spawn_input_thread,
+    CaptureMode, GalleryDeleteAction, GalleryDeleteDialog, GalleryDeleteMode, GalleryInputTargets,
+    InputTargets, SelfTimer, drain_gallery_input_events, drain_input_events, spawn_input_thread,
 };
 pub(crate) use kitty_graphics::{
-    KITTY_COUNTDOWN_IMAGE_ID, KITTY_GALLERY_DATE_IMAGE_ID, KITTY_GALLERY_DELETE_DIALOG_IMAGE_ID,
-    KITTY_GALLERY_DELETE_IMAGE_ID, KITTY_GALLERY_IMAGE_IDS, KITTY_GALLERY_PLACEMENT_ID,
-    KITTY_IMAGE_IDS, KITTY_NO_MIC_IMAGE_ID, KITTY_PLACEMENT_ID, KITTY_THUMBNAIL_IMAGE_IDS,
-    KITTY_THUMBNAIL_PLACEMENT_ID, KITTY_TIMER_IMAGE_IDS, KittyFramePlacement,
-    clear_screen_and_images, write_kitty_delete_image, write_kitty_rgb_frame,
+    KITTY_COUNTDOWN_IMAGE_ID, KITTY_GALLERY_DATE_IMAGE_ID, KITTY_GALLERY_DELETE_IMAGE_ID,
+    KITTY_GALLERY_IMAGE_IDS, KITTY_GALLERY_PLACEMENT_ID, KITTY_IMAGE_IDS, KITTY_NO_MIC_IMAGE_ID,
+    KITTY_PLACEMENT_ID, KITTY_THUMBNAIL_IMAGE_IDS, KITTY_THUMBNAIL_PLACEMENT_ID,
+    KITTY_TIMER_IMAGE_IDS, KittyFramePlacement, clear_screen_and_images, write_kitty_delete_image,
+    write_kitty_rgb_frame,
 };
 pub(crate) use layout::{GalleryLayout, gallery_layout, image_area_pixel_size, ui_layout};
 pub(crate) use session::TerminalGuard;

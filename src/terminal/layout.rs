@@ -11,6 +11,8 @@ const SELF_TIMER_ROWS: u16 = 3;
 const SHUTTER_SLOT_ROWS: u16 = 5;
 const CONTROL_GAP_ROWS: u16 = 1;
 const MIN_THUMBNAIL_ROWS: u16 = 2;
+const GALLERY_DIALOG_CONTENT_COLS: u16 = 30;
+pub(super) const GALLERY_DIALOG_CONTENT_ROWS: u16 = 6;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Rect {
@@ -133,20 +135,24 @@ pub(crate) fn gallery_layout() -> GalleryLayout {
 }
 
 pub(super) fn gallery_delete_dialog_buttons(area: ImageArea) -> (Rect, Rect) {
-    let mid = area.cols / 2;
-    let top = area.rows.div_ceil(2);
-    let cancel = Rect {
-        x: area.x + 1,
-        y: area.y + top,
-        cols: mid.saturating_sub(2),
-        rows: area.rows.saturating_sub(top + 1),
-    };
+    let cols = area.cols.min(GALLERY_DIALOG_CONTENT_COLS);
+    let rows = area.rows.min(GALLERY_DIALOG_CONTENT_ROWS);
+    let x = area.x + (area.cols - cols) / 2;
+    let y = area.y + (area.rows - rows) / 2;
+    let mid = cols / 2;
+    let top = rows.div_ceil(2);
     let delete = Rect {
-        x: area.x + mid + 1,
-        cols: (area.cols - mid).saturating_sub(2),
-        ..cancel
+        x: x + 1,
+        y: y + top,
+        cols: mid.saturating_sub(2),
+        rows: rows.saturating_sub(top + 1),
     };
-    (cancel, delete)
+    let cancel = Rect {
+        x: x + mid + 1,
+        cols: (cols - mid).saturating_sub(2),
+        ..delete
+    };
+    (delete, cancel)
 }
 
 fn gallery_layout_for_size(cols: u16, rows: u16) -> GalleryLayout {
@@ -188,8 +194,8 @@ fn gallery_layout_for_size(cols: u16, rows: u16) -> GalleryLayout {
         cols: close_cols,
         rows: close_rows,
     });
-    let dialog_cols = image_area.cols.min(30);
-    let dialog_rows = image_area.rows.min(6);
+    let dialog_cols = image_area.cols.min(GALLERY_DIALOG_CONTENT_COLS + 4);
+    let dialog_rows = image_area.rows.min(GALLERY_DIALOG_CONTENT_ROWS + 2);
     let delete_dialog_area = ImageArea {
         x: (image_area.cols - dialog_cols) / 2,
         y: (image_area.rows - dialog_rows) / 2,

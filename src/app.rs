@@ -17,17 +17,17 @@ use crate::{
     cli,
     config::{GalleryDateFormat, PreviewBackend},
     terminal::{
-        CaptureMode, GalleryDeleteAction, GalleryDeleteDialog, GalleryInputTargets, GalleryLayout,
-        InputTargets, KITTY_COUNTDOWN_IMAGE_ID, KITTY_GALLERY_DATE_IMAGE_ID,
-        KITTY_GALLERY_DELETE_DIALOG_IMAGE_ID, KITTY_GALLERY_DELETE_IMAGE_ID,
-        KITTY_GALLERY_IMAGE_IDS, KITTY_GALLERY_PLACEMENT_ID, KITTY_IMAGE_IDS,
-        KITTY_NO_MIC_IMAGE_ID, KITTY_PLACEMENT_ID, KITTY_THUMBNAIL_IMAGE_IDS,
-        KITTY_THUMBNAIL_PLACEMENT_ID, KITTY_TIMER_IMAGE_IDS, KittyFramePlacement, SelfTimer,
-        TerminalGuard, clear_screen_and_images, drain_gallery_input_events, drain_input_events,
-        draw_sidebar, enable_tmux_passthrough, gallery_layout, image_area_pixel_size, inside_tmux,
-        looks_like_kitty, refresh_tmux_pane_origin, spawn_input_thread, ui_layout,
-        write_kitty_countdown, write_kitty_delete_image, write_kitty_gallery_close_button,
-        write_kitty_gallery_counter, write_kitty_gallery_date, write_kitty_gallery_delete_button,
+        CaptureMode, GalleryDeleteAction, GalleryDeleteDialog, GalleryDeleteMode,
+        GalleryInputTargets, GalleryLayout, InputTargets, KITTY_COUNTDOWN_IMAGE_ID,
+        KITTY_GALLERY_DATE_IMAGE_ID, KITTY_GALLERY_DELETE_IMAGE_ID, KITTY_GALLERY_IMAGE_IDS,
+        KITTY_GALLERY_PLACEMENT_ID, KITTY_IMAGE_IDS, KITTY_NO_MIC_IMAGE_ID, KITTY_PLACEMENT_ID,
+        KITTY_THUMBNAIL_IMAGE_IDS, KITTY_THUMBNAIL_PLACEMENT_ID, KITTY_TIMER_IMAGE_IDS,
+        KittyFramePlacement, SelfTimer, TerminalGuard, clear_screen_and_images,
+        drain_gallery_input_events, drain_input_events, draw_sidebar, enable_tmux_passthrough,
+        gallery_layout, image_area_pixel_size, inside_tmux, looks_like_kitty,
+        refresh_tmux_pane_origin, spawn_input_thread, ui_layout, write_kitty_countdown,
+        write_kitty_delete_image, write_kitty_gallery_close_button, write_kitty_gallery_counter,
+        write_kitty_gallery_date, write_kitty_gallery_delete_button,
         write_kitty_gallery_delete_dialog, write_kitty_gallery_next_button,
         write_kitty_gallery_previous_button, write_kitty_mode_pill, write_kitty_no_mic_pill,
         write_kitty_recording_timer, write_kitty_rgb_frame, write_kitty_self_timer_button,
@@ -68,6 +68,7 @@ struct GalleryState {
     image_serial: u32,
     dirty: bool,
     delete_dialog: Option<GalleryDeleteDialog>,
+    drawn_delete_dialog: Option<(GalleryDeleteDialog, u32)>,
 }
 
 impl GalleryState {
@@ -81,6 +82,7 @@ impl GalleryState {
             image_serial: 0,
             dirty: true,
             delete_dialog: None,
+            drawn_delete_dialog: None,
         })
     }
 
@@ -91,12 +93,22 @@ impl GalleryState {
         self.dirty = true;
     }
 
-    fn delete_current(&mut self) -> io::Result<()> {
+    fn delete_current(&mut self, mode: GalleryDeleteMode) -> Result<()> {
         if let Some(path) = self.paths.get(self.index) {
-            match std::fs::remove_file(path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
+            match mode {
+                GalleryDeleteMode::Trash => match std::fs::symlink_metadata(path) {
+                    Ok(metadata) if metadata.is_file() || metadata.is_symlink() => {
+                        trash::delete(path)?
+                    }
+                    Ok(_) => bail!("gallery photo is no longer a file"),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                },
+                GalleryDeleteMode::Permanent => match std::fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                },
             }
             self.remove_current();
         }
@@ -184,7 +196,7 @@ pub(crate) fn run() -> Result<()> {
                     last_index: state.paths.len().saturating_sub(1),
                     close_requested: &mut close_requested,
                     layout_dirty: &mut layout_dirty,
-                    delete_dialog: state.delete_dialog,
+                    delete_dialog: &mut state.delete_dialog,
                     delete_action: &mut delete_action,
                 },
             ) {
@@ -193,25 +205,23 @@ pub(crate) fn run() -> Result<()> {
 
             let mut deleted = false;
             if !close_requested {
-                let old_dialog = state.delete_dialog;
                 match delete_action {
-                    Some(GalleryDeleteAction::Open)
+                    Some(GalleryDeleteAction::Open(mode))
                         if index == state.index && !layout_dirty && !state.paths.is_empty() =>
                     {
-                        state.delete_dialog = Some(GalleryDeleteDialog::Confirm);
+                        state.delete_dialog = Some(GalleryDeleteDialog::confirm(mode));
                     }
                     Some(GalleryDeleteAction::Dismiss) => state.delete_dialog = None,
-                    Some(GalleryDeleteAction::Confirm) => match state.delete_current() {
+                    Some(GalleryDeleteAction::Confirm(mode)) => match state.delete_current(mode) {
                         Ok(()) => {
                             deleted = true;
                             index = state.index;
                             next_thumbnail_rescan = Instant::now();
                         }
-                        Err(_) => state.delete_dialog = Some(GalleryDeleteDialog::Failed),
+                        Err(_) => state.delete_dialog = Some(GalleryDeleteDialog::Failed(mode)),
                     },
                     _ => {}
                 }
-                state.dirty |= state.delete_dialog != old_dialog;
             }
 
             if close_requested || (deleted && state.paths.is_empty()) {
@@ -613,15 +623,44 @@ fn render_gallery(
         state.layout = Some(next_layout);
         state.previous_image_id = None;
         state.image_serial = 0;
+        state.drawn_delete_dialog = None;
         state.dirty = true;
         *layout_dirty = false;
     }
 
-    if !state.dirty {
-        return Ok(());
+    if state.dirty {
+        render_gallery_photo_and_controls(state, next_layout, date_format, out, kitty_sequence)?;
+        state.dirty = false;
     }
 
-    let layout = state.layout.unwrap_or(next_layout);
+    if state.drawn_delete_dialog.map(|(dialog, _)| dialog) != state.delete_dialog {
+        let previous_image_id = state.drawn_delete_dialog.map(|(_, image_id)| image_id);
+        state.drawn_delete_dialog = if let Some(dialog) = state.delete_dialog {
+            let image_id = write_kitty_gallery_delete_dialog(
+                out,
+                next_layout.delete_dialog_area,
+                dialog,
+                previous_image_id,
+                kitty_sequence,
+            )?;
+            Some((dialog, image_id))
+        } else {
+            if let Some(image_id) = previous_image_id {
+                write_kitty_delete_image(out, image_id)?;
+            }
+            None
+        };
+    }
+    Ok(())
+}
+
+fn render_gallery_photo_and_controls(
+    state: &mut GalleryState,
+    layout: GalleryLayout,
+    date_format: &GalleryDateFormat,
+    out: &mut impl Write,
+    kitty_sequence: &mut Vec<u8>,
+) -> Result<()> {
     let (width, height) = image_area_pixel_size(layout.image_area);
     if let Some(frame) = load_current_gallery_image(state, width, height) {
         let image_id =
@@ -689,12 +728,6 @@ fn render_gallery(
             kitty_sequence,
         )?;
     }
-    if let Some(dialog) = state.delete_dialog {
-        write_kitty_gallery_delete_dialog(out, layout.delete_dialog_area, dialog, kitty_sequence)?;
-    } else {
-        write_kitty_delete_image(out, KITTY_GALLERY_DELETE_DIALOG_IMAGE_ID)?;
-    }
-    state.dirty = false;
     Ok(())
 }
 

@@ -55,6 +55,7 @@ pub(crate) enum InputEvent {
     Capture,
     ToggleCaptureMode,
     CycleSelfTimer,
+    OpenGallery,
     Navigate(GalleryNavigation),
     Close,
     Delete,
@@ -99,6 +100,11 @@ pub(crate) fn spawn_input_thread() -> mpsc::Receiver<InputEvent> {
                         if key.kind == KeyEventKind::Press && key.modifiers.is_empty() =>
                     {
                         Some(InputEvent::CycleSelfTimer)
+                    }
+                    KeyCode::Char('g')
+                        if key.kind == KeyEventKind::Press && key.modifiers.is_empty() =>
+                    {
+                        Some(InputEvent::OpenGallery)
                     }
                     KeyCode::Left => Some(InputEvent::Navigate(GalleryNavigation::Step(-1))),
                     KeyCode::Right => Some(InputEvent::Navigate(GalleryNavigation::Step(1))),
@@ -166,6 +172,12 @@ impl InputTargets<'_> {
             *self.chrome_dirty = true;
         }
     }
+
+    fn open_gallery(&mut self) {
+        if !self.controls_locked {
+            *self.open_gallery_requested = true;
+        }
+    }
 }
 
 pub(crate) fn drain_input_events(
@@ -180,6 +192,7 @@ pub(crate) fn drain_input_events(
             InputEvent::Capture => *targets.capture_requested = true,
             InputEvent::ToggleCaptureMode => targets.toggle_capture_mode(),
             InputEvent::CycleSelfTimer => targets.cycle_self_timer(),
+            InputEvent::OpenGallery => targets.open_gallery(),
             InputEvent::Resize => *targets.layout_dirty = true,
             InputEvent::Navigate(_)
             | InputEvent::Close
@@ -201,12 +214,11 @@ pub(crate) fn drain_input_events(
                     .is_some_and(|toggle| toggle.contains(x, y))
                 {
                     targets.cycle_self_timer();
-                } else if !targets.controls_locked
-                    && layout
-                        .and_then(|layout| layout.thumbnail_button)
-                        .is_some_and(|thumbnail| thumbnail.contains(x, y))
+                } else if layout
+                    .and_then(|layout| layout.thumbnail_button)
+                    .is_some_and(|thumbnail| thumbnail.contains(x, y))
                 {
-                    *targets.open_gallery_requested = true;
+                    targets.open_gallery();
                 }
             }
         }
@@ -288,6 +300,7 @@ pub(crate) fn drain_gallery_input_events(
             InputEvent::Capture
             | InputEvent::ToggleCaptureMode
             | InputEvent::CycleSelfTimer
+            | InputEvent::OpenGallery
             | InputEvent::Delete
             | InputEvent::Confirm => {}
             InputEvent::Resize => *targets.layout_dirty = true,
@@ -492,12 +505,11 @@ mod tests {
     }
 
     #[test]
-    fn thumbnail_click_requests_gallery() {
+    fn thumbnail_click_and_shortcut_request_gallery_when_unlocked() {
         let (tx, rx) = mpsc::channel();
         let mut mode = CaptureMode::Photo;
         let mut self_timer = SelfTimer::Off;
         let mut capture_requested = false;
-        let mut open_gallery_requested = false;
         let mut chrome_dirty = false;
         let mut layout_dirty = false;
         let thumbnail = Rect {
@@ -531,23 +543,29 @@ mod tests {
             thumbnail_area: None,
             thumbnail_button: Some(thumbnail),
         };
-        tx.send(InputEvent::Click { x: 34, y: 18 }).unwrap();
-
-        assert!(!drain_input_events(
-            &rx,
-            Some(layout),
-            InputTargets {
-                capture_mode: &mut mode,
-                self_timer: &mut self_timer,
-                controls_locked: false,
-                capture_requested: &mut capture_requested,
-                open_gallery_requested: &mut open_gallery_requested,
-                chrome_dirty: &mut chrome_dirty,
-                layout_dirty: &mut layout_dirty,
-            },
-        ));
-        assert!(open_gallery_requested);
-        assert!(!capture_requested);
+        for (event, layout, controls_locked) in [
+            (InputEvent::Click { x: 34, y: 18 }, Some(layout), false),
+            (InputEvent::OpenGallery, None, true),
+            (InputEvent::OpenGallery, None, false),
+        ] {
+            let mut open_gallery_requested = false;
+            tx.send(event).unwrap();
+            assert!(!drain_input_events(
+                &rx,
+                layout,
+                InputTargets {
+                    capture_mode: &mut mode,
+                    self_timer: &mut self_timer,
+                    controls_locked,
+                    capture_requested: &mut capture_requested,
+                    open_gallery_requested: &mut open_gallery_requested,
+                    chrome_dirty: &mut chrome_dirty,
+                    layout_dirty: &mut layout_dirty,
+                },
+            ));
+            assert_eq!(open_gallery_requested, !controls_locked);
+            assert!(!capture_requested);
+        }
     }
 
     #[test]

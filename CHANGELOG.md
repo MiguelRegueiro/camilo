@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Press Space to take a photo or start and stop video recording.
 - Press Tab to switch between Photo and Video modes.
 - Press `t` to cycle the self-timer.
+- Press `g` to open the gallery from the camera view.
 
 ### Fixed
 

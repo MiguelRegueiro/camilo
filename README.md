@@ -86,7 +86,7 @@ For example, set `gallery_date_format = "MM-DD-YYYY"` or
 
 - Click the shutter button or press Space to take a photo or start/stop video recording
 - Click the mode switch or press Tab to toggle photo/video mode
-- Click the timer control to cycle the self-timer
+- Click the timer control or press `t` to cycle the self-timer
 - Click the latest photo thumbnail to open the gallery
 - Use the gallery arrows, left/right arrow keys, or mouse wheel to browse one photo at a time
 - Use Page Up and Page Down to jump 10 photos toward older and newer photos, respectively

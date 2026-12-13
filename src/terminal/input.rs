@@ -54,6 +54,7 @@ pub(crate) enum InputEvent {
     Quit,
     Capture,
     ToggleCaptureMode,
+    CycleSelfTimer,
     Navigate(GalleryNavigation),
     Close,
     Delete,
@@ -93,6 +94,11 @@ pub(crate) fn spawn_input_thread() -> mpsc::Receiver<InputEvent> {
                     }
                     KeyCode::Tab if key.kind == KeyEventKind::Press && key.modifiers.is_empty() => {
                         Some(InputEvent::ToggleCaptureMode)
+                    }
+                    KeyCode::Char('t')
+                        if key.kind == KeyEventKind::Press && key.modifiers.is_empty() =>
+                    {
+                        Some(InputEvent::CycleSelfTimer)
                     }
                     KeyCode::Left => Some(InputEvent::Navigate(GalleryNavigation::Step(-1))),
                     KeyCode::Right => Some(InputEvent::Navigate(GalleryNavigation::Step(1))),
@@ -153,6 +159,13 @@ impl InputTargets<'_> {
             *self.chrome_dirty = true;
         }
     }
+
+    fn cycle_self_timer(&mut self) {
+        if !self.controls_locked {
+            self.self_timer.cycle();
+            *self.chrome_dirty = true;
+        }
+    }
 }
 
 pub(crate) fn drain_input_events(
@@ -166,6 +179,7 @@ pub(crate) fn drain_input_events(
             InputEvent::Quit => should_quit = true,
             InputEvent::Capture => *targets.capture_requested = true,
             InputEvent::ToggleCaptureMode => targets.toggle_capture_mode(),
+            InputEvent::CycleSelfTimer => targets.cycle_self_timer(),
             InputEvent::Resize => *targets.layout_dirty = true,
             InputEvent::Navigate(_)
             | InputEvent::Close
@@ -182,13 +196,11 @@ pub(crate) fn drain_input_events(
                     .is_some_and(|toggle| toggle.contains(x, y))
                 {
                     targets.toggle_capture_mode();
-                } else if !targets.controls_locked
-                    && layout
-                        .and_then(|layout| layout.self_timer_toggle)
-                        .is_some_and(|toggle| toggle.contains(x, y))
+                } else if layout
+                    .and_then(|layout| layout.self_timer_toggle)
+                    .is_some_and(|toggle| toggle.contains(x, y))
                 {
-                    targets.self_timer.cycle();
-                    *targets.chrome_dirty = true;
+                    targets.cycle_self_timer();
                 } else if !targets.controls_locked
                     && layout
                         .and_then(|layout| layout.thumbnail_button)
@@ -275,6 +287,7 @@ pub(crate) fn drain_gallery_input_events(
             }
             InputEvent::Capture
             | InputEvent::ToggleCaptureMode
+            | InputEvent::CycleSelfTimer
             | InputEvent::Delete
             | InputEvent::Confirm => {}
             InputEvent::Resize => *targets.layout_dirty = true,
@@ -394,7 +407,7 @@ mod tests {
     }
 
     #[test]
-    fn timer_click_cycles_timer_and_marks_chrome_dirty() {
+    fn timer_cycles_with_clicks_and_keyboard_and_respects_the_lock() {
         let (tx, rx) = mpsc::channel();
         let mut mode = CaptureMode::Photo;
         let mut self_timer = SelfTimer::Off;
@@ -451,6 +464,31 @@ mod tests {
         assert_eq!(self_timer, SelfTimer::Seconds3);
         assert!(!capture_requested);
         assert!(chrome_dirty);
+
+        for (controls_locked, expected_timer) in [
+            (true, SelfTimer::Seconds3),
+            (false, SelfTimer::Seconds5),
+            (false, SelfTimer::Seconds10),
+            (false, SelfTimer::Off),
+        ] {
+            chrome_dirty = false;
+            tx.send(InputEvent::CycleSelfTimer).unwrap();
+            assert!(!drain_input_events(
+                &rx,
+                None,
+                InputTargets {
+                    capture_mode: &mut mode,
+                    self_timer: &mut self_timer,
+                    controls_locked,
+                    capture_requested: &mut capture_requested,
+                    open_gallery_requested: &mut open_gallery_requested,
+                    chrome_dirty: &mut chrome_dirty,
+                    layout_dirty: &mut layout_dirty,
+                },
+            ));
+            assert_eq!(self_timer, expected_timer);
+            assert_eq!(chrome_dirty, !controls_locked);
+        }
     }
 
     #[test]

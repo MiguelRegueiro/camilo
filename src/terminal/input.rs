@@ -2,7 +2,7 @@ use std::{sync::mpsc, thread};
 
 use crossterm::event::{self, Event, KeyCode, MouseButton, MouseEventKind};
 
-use super::layout::{GalleryLayout, UiLayout};
+use super::layout::{GalleryLayout, UiLayout, gallery_delete_dialog_buttons};
 
 const GALLERY_PAGE_STEP: isize = 10;
 
@@ -54,6 +54,8 @@ pub(crate) enum InputEvent {
     Quit,
     Navigate(GalleryNavigation),
     Close,
+    Delete,
+    Confirm,
     Click { x: u16, y: u16 },
     Resize,
 }
@@ -93,6 +95,8 @@ pub(crate) fn spawn_input_thread() -> mpsc::Receiver<InputEvent> {
                         GALLERY_PAGE_STEP,
                     ))),
                     KeyCode::Esc => Some(InputEvent::Close),
+                    KeyCode::Delete => Some(InputEvent::Delete),
+                    KeyCode::Enter => Some(InputEvent::Confirm),
                     _ => None,
                 },
                 Ok(Event::Mouse(mouse)) => match mouse.kind {
@@ -142,7 +146,10 @@ pub(crate) fn drain_input_events(
         match event {
             InputEvent::Quit => should_quit = true,
             InputEvent::Resize => *targets.layout_dirty = true,
-            InputEvent::Navigate(_) | InputEvent::Close => {}
+            InputEvent::Navigate(_)
+            | InputEvent::Close
+            | InputEvent::Delete
+            | InputEvent::Confirm => {}
             InputEvent::Click { x, y } => {
                 if layout
                     .and_then(|layout| layout.capture_button)
@@ -181,6 +188,21 @@ pub(crate) struct GalleryInputTargets<'a> {
     pub(crate) last_index: usize,
     pub(crate) close_requested: &'a mut bool,
     pub(crate) layout_dirty: &'a mut bool,
+    pub(crate) delete_dialog: Option<GalleryDeleteDialog>,
+    pub(crate) delete_action: &'a mut Option<GalleryDeleteAction>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum GalleryDeleteDialog {
+    Confirm,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum GalleryDeleteAction {
+    Open,
+    Dismiss,
+    Confirm,
 }
 
 pub(crate) fn drain_gallery_input_events(
@@ -190,10 +212,49 @@ pub(crate) fn drain_gallery_input_events(
 ) -> bool {
     let mut should_quit = false;
     while let Ok(event) = rx.try_recv() {
+        if let Some(dialog) = targets.delete_dialog {
+            match event {
+                InputEvent::Quit => should_quit = true,
+                InputEvent::Resize => {
+                    *targets.layout_dirty = true;
+                    if *targets.delete_action == Some(GalleryDeleteAction::Confirm) {
+                        *targets.delete_action = None;
+                    }
+                }
+                InputEvent::Close => *targets.delete_action = Some(GalleryDeleteAction::Dismiss),
+                InputEvent::Confirm
+                    if !*targets.layout_dirty && targets.delete_action.is_none() =>
+                {
+                    *targets.delete_action = Some(match dialog {
+                        GalleryDeleteDialog::Confirm => GalleryDeleteAction::Confirm,
+                        GalleryDeleteDialog::Failed => GalleryDeleteAction::Dismiss,
+                    });
+                }
+                InputEvent::Click { x, y }
+                    if !*targets.layout_dirty && targets.delete_action.is_none() =>
+                {
+                    if let Some(layout) = layout {
+                        let (cancel, delete) =
+                            gallery_delete_dialog_buttons(layout.delete_dialog_area);
+                        if delete.contains(x, y) && dialog == GalleryDeleteDialog::Confirm {
+                            *targets.delete_action = Some(GalleryDeleteAction::Confirm);
+                        } else if cancel.contains(x, y) {
+                            *targets.delete_action = Some(GalleryDeleteAction::Dismiss);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
         match event {
             InputEvent::Quit => should_quit = true,
             InputEvent::Navigate(navigation) => navigation.apply(targets.index, targets.last_index),
             InputEvent::Close => *targets.close_requested = true,
+            InputEvent::Delete if layout.is_some_and(|layout| layout.delete_button.is_some()) => {
+                *targets.delete_action = Some(GalleryDeleteAction::Open);
+            }
+            InputEvent::Delete | InputEvent::Confirm => {}
             InputEvent::Resize => *targets.layout_dirty = true,
             InputEvent::Click { x, y } => {
                 if layout
@@ -201,6 +262,11 @@ pub(crate) fn drain_gallery_input_events(
                     .is_some_and(|button| button.contains(x, y))
                 {
                     *targets.close_requested = true;
+                } else if layout
+                    .and_then(|layout| layout.delete_button)
+                    .is_some_and(|button| button.contains(x, y))
+                {
+                    *targets.delete_action = Some(GalleryDeleteAction::Open);
                 } else if layout
                     .and_then(|layout| layout.previous_button)
                     .is_some_and(|button| button.contains(x, y))
@@ -436,6 +502,18 @@ mod tests {
             next_area: None,
             close_button: Some(close),
             close_area: None,
+            delete_button: Some(Rect {
+                x: 1,
+                y: 1,
+                cols: 5,
+                rows: 3,
+            }),
+            delete_dialog_area: ImageArea {
+                x: 5,
+                y: 7,
+                cols: 30,
+                rows: 6,
+            },
             counter_area: None,
             date_area: None,
         };
@@ -456,11 +534,30 @@ mod tests {
                 last_index: 2,
                 close_requested: &mut close_requested,
                 layout_dirty: &mut layout_dirty,
+                delete_dialog: None,
+                delete_action: &mut None,
             },
         ));
         assert_eq!(index, 1);
         assert!(close_requested);
         assert!(layout_dirty);
+
+        let mut delete_action = None;
+        tx.send(InputEvent::Click { x: 2, y: 2 }).unwrap();
+        tx.send(InputEvent::Confirm).unwrap();
+        assert!(!drain_gallery_input_events(
+            &rx,
+            Some(layout),
+            GalleryInputTargets {
+                index: &mut index,
+                last_index: 2,
+                close_requested: &mut false,
+                layout_dirty: &mut false,
+                delete_dialog: None,
+                delete_action: &mut delete_action,
+            },
+        ));
+        assert_eq!(delete_action, Some(GalleryDeleteAction::Open));
     }
 
     #[test]
@@ -487,9 +584,64 @@ mod tests {
                     last_index: 20,
                     close_requested: &mut false,
                     layout_dirty: &mut false,
+                    delete_dialog: None,
+                    delete_action: &mut None,
                 },
             ));
             assert_eq!(index, expected);
         }
+    }
+
+    #[test]
+    fn pending_delete_ignores_navigation_and_escape_cancels_confirmation() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(InputEvent::Navigate(GalleryNavigation::Step(1)))
+            .unwrap();
+        tx.send(InputEvent::Close).unwrap();
+        tx.send(InputEvent::Confirm).unwrap();
+
+        let mut index = 1;
+        let mut close_requested = false;
+        let mut delete_action = None;
+        assert!(!drain_gallery_input_events(
+            &rx,
+            None,
+            GalleryInputTargets {
+                index: &mut index,
+                last_index: 2,
+                close_requested: &mut close_requested,
+                layout_dirty: &mut false,
+                delete_dialog: Some(GalleryDeleteDialog::Confirm),
+                delete_action: &mut delete_action,
+            },
+        ));
+        assert_eq!(index, 1);
+        assert_eq!(delete_action, Some(GalleryDeleteAction::Dismiss));
+        assert!(!close_requested);
+    }
+
+    #[test]
+    fn resizing_keeps_delete_confirmation_pending_for_the_new_layout() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(InputEvent::Confirm).unwrap();
+        tx.send(InputEvent::Resize).unwrap();
+        tx.send(InputEvent::Confirm).unwrap();
+
+        let mut layout_dirty = false;
+        let mut delete_action = None;
+        drain_gallery_input_events(
+            &rx,
+            None,
+            GalleryInputTargets {
+                index: &mut 1,
+                last_index: 2,
+                close_requested: &mut false,
+                layout_dirty: &mut layout_dirty,
+                delete_dialog: Some(GalleryDeleteDialog::Confirm),
+                delete_action: &mut delete_action,
+            },
+        );
+        assert!(layout_dirty);
+        assert_eq!(delete_action, None);
     }
 }

@@ -17,15 +17,18 @@ use crate::{
     cli,
     config::{GalleryDateFormat, PreviewBackend},
     terminal::{
-        CaptureMode, GalleryInputTargets, GalleryLayout, InputTargets, KITTY_COUNTDOWN_IMAGE_ID,
-        KITTY_GALLERY_DATE_IMAGE_ID, KITTY_GALLERY_IMAGE_IDS, KITTY_GALLERY_PLACEMENT_ID,
-        KITTY_IMAGE_IDS, KITTY_NO_MIC_IMAGE_ID, KITTY_PLACEMENT_ID, KITTY_THUMBNAIL_IMAGE_IDS,
+        CaptureMode, GalleryDeleteAction, GalleryDeleteDialog, GalleryInputTargets, GalleryLayout,
+        InputTargets, KITTY_COUNTDOWN_IMAGE_ID, KITTY_GALLERY_DATE_IMAGE_ID,
+        KITTY_GALLERY_DELETE_DIALOG_IMAGE_ID, KITTY_GALLERY_DELETE_IMAGE_ID,
+        KITTY_GALLERY_IMAGE_IDS, KITTY_GALLERY_PLACEMENT_ID, KITTY_IMAGE_IDS,
+        KITTY_NO_MIC_IMAGE_ID, KITTY_PLACEMENT_ID, KITTY_THUMBNAIL_IMAGE_IDS,
         KITTY_THUMBNAIL_PLACEMENT_ID, KITTY_TIMER_IMAGE_IDS, KittyFramePlacement, SelfTimer,
         TerminalGuard, clear_screen_and_images, drain_gallery_input_events, drain_input_events,
         draw_sidebar, enable_tmux_passthrough, gallery_layout, image_area_pixel_size, inside_tmux,
         looks_like_kitty, refresh_tmux_pane_origin, spawn_input_thread, ui_layout,
         write_kitty_countdown, write_kitty_delete_image, write_kitty_gallery_close_button,
-        write_kitty_gallery_counter, write_kitty_gallery_date, write_kitty_gallery_next_button,
+        write_kitty_gallery_counter, write_kitty_gallery_date, write_kitty_gallery_delete_button,
+        write_kitty_gallery_delete_dialog, write_kitty_gallery_next_button,
         write_kitty_gallery_previous_button, write_kitty_mode_pill, write_kitty_no_mic_pill,
         write_kitty_recording_timer, write_kitty_rgb_frame, write_kitty_self_timer_button,
         write_kitty_shutter_button,
@@ -64,6 +67,7 @@ struct GalleryState {
     previous_image_id: Option<u32>,
     image_serial: u32,
     dirty: bool,
+    delete_dialog: Option<GalleryDeleteDialog>,
 }
 
 impl GalleryState {
@@ -76,7 +80,27 @@ impl GalleryState {
             previous_image_id: None,
             image_serial: 0,
             dirty: true,
+            delete_dialog: None,
         })
+    }
+
+    fn remove_current(&mut self) {
+        self.paths.remove(self.index);
+        self.index = self.index.min(self.paths.len().saturating_sub(1));
+        self.delete_dialog = None;
+        self.dirty = true;
+    }
+
+    fn delete_current(&mut self) -> io::Result<()> {
+        if let Some(path) = self.paths.get(self.index) {
+            match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            self.remove_current();
+        }
+        Ok(())
     }
 }
 
@@ -151,6 +175,7 @@ pub(crate) fn run() -> Result<()> {
         if let Some(state) = gallery.as_mut() {
             let mut index = state.index;
             let mut close_requested = false;
+            let mut delete_action = None;
             if drain_gallery_input_events(
                 &stop_rx,
                 state.layout,
@@ -159,12 +184,37 @@ pub(crate) fn run() -> Result<()> {
                     last_index: state.paths.len().saturating_sub(1),
                     close_requested: &mut close_requested,
                     layout_dirty: &mut layout_dirty,
+                    delete_dialog: state.delete_dialog,
+                    delete_action: &mut delete_action,
                 },
             ) {
                 break;
             }
 
-            if close_requested {
+            let mut deleted = false;
+            if !close_requested {
+                let old_dialog = state.delete_dialog;
+                match delete_action {
+                    Some(GalleryDeleteAction::Open)
+                        if index == state.index && !layout_dirty && !state.paths.is_empty() =>
+                    {
+                        state.delete_dialog = Some(GalleryDeleteDialog::Confirm);
+                    }
+                    Some(GalleryDeleteAction::Dismiss) => state.delete_dialog = None,
+                    Some(GalleryDeleteAction::Confirm) => match state.delete_current() {
+                        Ok(()) => {
+                            deleted = true;
+                            index = state.index;
+                            next_thumbnail_rescan = Instant::now();
+                        }
+                        Err(_) => state.delete_dialog = Some(GalleryDeleteDialog::Failed),
+                    },
+                    _ => {}
+                }
+                state.dirty |= state.delete_dialog != old_dialog;
+            }
+
+            if close_requested || (deleted && state.paths.is_empty()) {
                 gallery = None;
                 clear_screen_and_images(&mut out)?;
                 last_layout = None;
@@ -610,6 +660,13 @@ fn render_gallery(
     if let Some(area) = layout.close_area {
         write_kitty_gallery_close_button(out, area, kitty_sequence)?;
     }
+    if let Some(button) = layout.delete_button {
+        if state.paths.is_empty() {
+            write_kitty_delete_image(out, KITTY_GALLERY_DELETE_IMAGE_ID)?;
+        } else {
+            write_kitty_gallery_delete_button(out, button, kitty_sequence)?;
+        }
+    }
     if let Some(area) = layout.date_area {
         if let Some(date) = state
             .paths
@@ -632,6 +689,11 @@ fn render_gallery(
             kitty_sequence,
         )?;
     }
+    if let Some(dialog) = state.delete_dialog {
+        write_kitty_gallery_delete_dialog(out, layout.delete_dialog_area, dialog, kitty_sequence)?;
+    } else {
+        write_kitty_delete_image(out, KITTY_GALLERY_DELETE_DIALOG_IMAGE_ID)?;
+    }
     state.dirty = false;
     Ok(())
 }
@@ -645,8 +707,7 @@ fn load_current_gallery_image(
         match load_gallery_image(path, width, height) {
             Ok(frame) => return Some(frame),
             Err(_) => {
-                state.paths.remove(state.index);
-                state.index = state.index.min(state.paths.len().saturating_sub(1));
+                state.remove_current();
             }
         }
     }

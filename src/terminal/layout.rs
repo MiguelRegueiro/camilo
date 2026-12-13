@@ -63,6 +63,8 @@ pub(crate) struct GalleryLayout {
     pub(crate) next_area: Option<ImageArea>,
     pub(crate) close_button: Option<Rect>,
     pub(crate) close_area: Option<ImageArea>,
+    pub(crate) delete_button: Option<Rect>,
+    pub(crate) delete_dialog_area: ImageArea,
     pub(crate) counter_area: Option<ImageArea>,
     pub(crate) date_area: Option<ImageArea>,
 }
@@ -130,6 +132,23 @@ pub(crate) fn gallery_layout() -> GalleryLayout {
     gallery_layout_for_size(cols, rows)
 }
 
+pub(super) fn gallery_delete_dialog_buttons(area: ImageArea) -> (Rect, Rect) {
+    let mid = area.cols / 2;
+    let top = area.rows.div_ceil(2);
+    let cancel = Rect {
+        x: area.x + 1,
+        y: area.y + top,
+        cols: mid.saturating_sub(2),
+        rows: area.rows.saturating_sub(top + 1),
+    };
+    let delete = Rect {
+        x: area.x + mid + 1,
+        cols: (area.cols - mid).saturating_sub(2),
+        ..cancel
+    };
+    (cancel, delete)
+}
+
 fn gallery_layout_for_size(cols: u16, rows: u16) -> GalleryLayout {
     let image_area = ImageArea {
         x: 0,
@@ -163,6 +182,20 @@ fn gallery_layout_for_size(cols: u16, rows: u16) -> GalleryLayout {
         cols: close_cols,
         rows: close_rows,
     });
+    let delete_button = (cols >= 18 && rows >= 6).then_some(Rect {
+        x: side_inset,
+        y: 1,
+        cols: close_cols,
+        rows: close_rows,
+    });
+    let dialog_cols = image_area.cols.min(30);
+    let dialog_rows = image_area.rows.min(6);
+    let delete_dialog_area = ImageArea {
+        x: (image_area.cols - dialog_cols) / 2,
+        y: (image_area.rows - dialog_rows) / 2,
+        cols: dialog_cols,
+        rows: dialog_rows,
+    };
 
     let counter_cols = 12.min(cols.saturating_sub(2));
     let counter_area = (cols >= 12 && rows >= 4).then_some(ImageArea {
@@ -191,6 +224,8 @@ fn gallery_layout_for_size(cols: u16, rows: u16) -> GalleryLayout {
         next_area: next_button.map(rect_image_area),
         close_button,
         close_area: close_button.map(rect_image_area),
+        delete_button,
+        delete_dialog_area,
         counter_area,
         date_area,
     }
@@ -443,7 +478,7 @@ fn image_hitbox(area: ImageArea) -> Rect {
     }
 }
 
-fn rect_image_area(rect: Rect) -> ImageArea {
+pub(super) fn rect_image_area(rect: Rect) -> ImageArea {
     ImageArea {
         x: rect.x,
         y: rect.y,

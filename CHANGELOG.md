@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Gallery photo dates with a configurable format that defaults to `DD-MM-YYYY`.
-- Gallery navigation with `Home`, `End`, `Page Up`, `Page Down`, and the mouse wheel.
+- Gallery navigation with `Home`, `End`, `Page Up`, and `Page Down`.
+- Gallery zoom with the mouse wheel and click-and-drag panning.
 - Gallery shortcuts for moving photos to Trash (`d`, `Delete`) and permanently deleting them (`D`, `Shift+Delete`), with arrow-key support in both prompts.
 - `Space` shortcut for taking photos and starting or stopping video recording.
 - `Tab` shortcut for switching between Photo and Video modes.

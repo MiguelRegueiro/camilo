@@ -10,6 +10,7 @@ use base64_simd::{Out, STANDARD as BASE64};
 
 use super::{
     env::{inside_tmux, tmux_pane_origin},
+    gallery_viewport::GalleryCrop,
     layout::ImageArea,
 };
 
@@ -40,6 +41,7 @@ pub(crate) const KITTY_NO_MIC_PLACEMENT_ID: u32 = 6;
 pub(crate) const KITTY_SELF_TIMER_PLACEMENT_ID: u32 = 7;
 pub(crate) const KITTY_COUNTDOWN_PLACEMENT_ID: u32 = 8;
 pub(crate) const KITTY_GALLERY_PLACEMENT_ID: u32 = 9;
+pub(crate) const KITTY_GALLERY_Z_INDEX: i32 = 10;
 pub(crate) const KITTY_GALLERY_PREVIOUS_PLACEMENT_ID: u32 = 10;
 pub(crate) const KITTY_GALLERY_NEXT_PLACEMENT_ID: u32 = 11;
 pub(crate) const KITTY_GALLERY_CLOSE_PLACEMENT_ID: u32 = 12;
@@ -87,6 +89,52 @@ pub(crate) fn write_kitty_rgb_frame(
     write_kitty_image(out, placement, frame, 24, sequence)
 }
 
+pub(crate) fn write_kitty_gallery_frame(
+    out: &mut impl Write,
+    placement: KittyFramePlacement,
+    frame: &[u8],
+    sequence: &mut Vec<u8>,
+) -> io::Result<()> {
+    let shared_memory = (inside_tmux() || std::env::var_os("KITTY_WINDOW_ID").is_some())
+        && local_terminal_session();
+    write_kitty_image_with_transport(out, placement, frame, 24, sequence, shared_memory)
+}
+
+pub(crate) fn write_kitty_gallery_crop(
+    out: &mut impl Write,
+    area: ImageArea,
+    image_id: u32,
+    crop: GalleryCrop,
+    sequence: &mut Vec<u8>,
+) -> io::Result<()> {
+    sequence.clear();
+    let inside_tmux = inside_tmux();
+    let (pane_x, pane_y) = if inside_tmux {
+        sequence.extend_from_slice(b"\x1b7");
+        tmux_pane_origin()
+    } else {
+        (0, 0)
+    };
+    write_kitty_cursor_position_at(
+        sequence,
+        area.x.saturating_add(pane_x),
+        area.y.saturating_add(pane_y),
+    )?;
+    write!(
+        sequence,
+        "\x1b_Ga=p,q=2,i={image_id},p={KITTY_GALLERY_PLACEMENT_ID},x={},y={},w={},h={},c={},r={},C=1,z={KITTY_GALLERY_Z_INDEX}\x1b\\",
+        crop.x, crop.y, crop.width, crop.height, area.cols, area.rows,
+    )?;
+    if inside_tmux {
+        sequence.extend_from_slice(b"\x1b8");
+        let mut wrapped = Vec::with_capacity(sequence.len() + 16);
+        wrap_sequence_for_tmux(sequence, &mut wrapped);
+        out.write_all(&wrapped)
+    } else {
+        out.write_all(sequence)
+    }
+}
+
 pub(super) fn write_kitty_image(
     out: &mut impl Write,
     placement: KittyFramePlacement,
@@ -94,10 +142,20 @@ pub(super) fn write_kitty_image(
     pixel_format: u8,
     sequence: &mut Vec<u8>,
 ) -> io::Result<()> {
-    // Keep full-size pixels out of tmux's parser when Kitty shares this host.
-    if local_tmux_session()
-        && let Ok(mut shared_frame) = SharedMemoryFrame::create(frame)
-    {
+    let shared_memory = inside_tmux() && local_terminal_session();
+    write_kitty_image_with_transport(out, placement, frame, pixel_format, sequence, shared_memory)
+}
+
+fn write_kitty_image_with_transport(
+    out: &mut impl Write,
+    placement: KittyFramePlacement,
+    frame: &[u8],
+    pixel_format: u8,
+    sequence: &mut Vec<u8>,
+    shared_memory: bool,
+) -> io::Result<()> {
+    // Avoid sending full-sized pixel data through the terminal when it shares this host.
+    if shared_memory && let Ok(mut shared_frame) = SharedMemoryFrame::create(frame) {
         write_kitty_shared_memory_image(
             out,
             placement,
@@ -112,11 +170,10 @@ pub(super) fn write_kitty_image(
     write_kitty_direct_image(out, placement, frame, pixel_format, sequence)
 }
 
-fn local_tmux_session() -> bool {
-    inside_tmux()
-        && ["SSH_CONNECTION", "SSH_CLIENT", "MOSH_IP"]
-            .iter()
-            .all(|name| std::env::var_os(name).is_none())
+fn local_terminal_session() -> bool {
+    ["SSH_CONNECTION", "SSH_CLIENT", "MOSH_IP"]
+        .iter()
+        .all(|name| std::env::var_os(name).is_none())
 }
 
 fn write_kitty_direct_image(

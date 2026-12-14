@@ -3,8 +3,12 @@ use std::{sync::mpsc, thread};
 use crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
+use crossterm::terminal;
 
-use super::layout::{GalleryLayout, UiLayout, gallery_delete_dialog_buttons};
+use super::{
+    gallery_viewport::GalleryViewport,
+    layout::{GalleryLayout, ImageArea, UiLayout, gallery_delete_dialog_buttons},
+};
 
 const GALLERY_PAGE_STEP: isize = 10;
 
@@ -51,7 +55,7 @@ impl SelfTimer {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum InputEvent {
     Quit,
     Capture,
@@ -63,8 +67,56 @@ pub(crate) enum InputEvent {
     Close,
     Delete(GalleryDeleteMode),
     Confirm,
-    Click { x: u16, y: u16 },
+    Click(PointerPosition),
+    Drag(PointerPosition),
+    Release,
+    Zoom {
+        position: PointerPosition,
+        inwards: bool,
+    },
     Resize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PointerPosition {
+    x: f64,
+    y: f64,
+}
+
+impl PointerPosition {
+    fn new(x: u16, y: u16, cell_pixels: Option<(f64, f64)>) -> Self {
+        let x = f64::from(x) + 0.5;
+        let y = f64::from(y) + 0.5;
+        match cell_pixels {
+            Some((cell_width, cell_height)) => Self {
+                x: x / cell_width,
+                y: y / cell_height,
+            },
+            None => Self { x, y },
+        }
+    }
+
+    fn cell(self) -> (u16, u16) {
+        (self.x as u16, self.y as u16)
+    }
+
+    fn in_area(self, area: ImageArea) -> (f64, f64) {
+        (
+            ((self.x - f64::from(area.x)) / f64::from(area.cols)).clamp(0.0, 1.0),
+            ((self.y - f64::from(area.y)) / f64::from(area.rows)).clamp(0.0, 1.0),
+        )
+    }
+}
+
+fn mouse_cell_pixels() -> Option<(f64, f64)> {
+    let size = terminal::window_size().ok()?;
+    if size.width == 0 || size.height == 0 {
+        return None;
+    }
+    Some((
+        f64::from(size.width) / f64::from(size.columns.max(1)),
+        f64::from(size.height) / f64::from(size.rows.max(1)),
+    ))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -84,9 +136,10 @@ impl GalleryNavigation {
     }
 }
 
-pub(crate) fn spawn_input_thread() -> mpsc::Receiver<InputEvent> {
+pub(crate) fn spawn_input_thread(pixel_mouse: bool) -> mpsc::Receiver<InputEvent> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
+        let mut cell_pixels = pixel_mouse.then(mouse_cell_pixels).flatten();
         loop {
             let input = match event::read() {
                 Ok(Event::Key(key)) => match key.code {
@@ -126,20 +179,29 @@ pub(crate) fn spawn_input_thread() -> mpsc::Receiver<InputEvent> {
                     KeyCode::Enter => Some(InputEvent::Confirm),
                     _ => None,
                 },
-                Ok(Event::Mouse(mouse)) => match mouse.kind {
-                    MouseEventKind::Down(MouseButton::Left) => Some(InputEvent::Click {
-                        x: mouse.column,
-                        y: mouse.row,
-                    }),
-                    MouseEventKind::ScrollUp => {
-                        Some(InputEvent::Navigate(GalleryNavigation::Step(-1)))
+                Ok(Event::Mouse(mouse)) => {
+                    let position = PointerPosition::new(mouse.column, mouse.row, cell_pixels);
+                    match mouse.kind {
+                        MouseEventKind::Down(MouseButton::Left) => {
+                            Some(InputEvent::Click(position))
+                        }
+                        MouseEventKind::Drag(MouseButton::Left) => Some(InputEvent::Drag(position)),
+                        MouseEventKind::Up(MouseButton::Left) => Some(InputEvent::Release),
+                        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                            Some(InputEvent::Zoom {
+                                position,
+                                inwards: mouse.kind == MouseEventKind::ScrollUp,
+                            })
+                        }
+                        _ => None,
                     }
-                    MouseEventKind::ScrollDown => {
-                        Some(InputEvent::Navigate(GalleryNavigation::Step(1)))
+                }
+                Ok(Event::Resize(_, _)) => {
+                    if pixel_mouse {
+                        cell_pixels = mouse_cell_pixels().or(cell_pixels);
                     }
-                    _ => None,
-                },
-                Ok(Event::Resize(_, _)) => Some(InputEvent::Resize),
+                    Some(InputEvent::Resize)
+                }
                 Ok(_) => None,
                 Err(_) => Some(InputEvent::Quit),
             };
@@ -203,8 +265,12 @@ pub(crate) fn drain_input_events(
             | InputEvent::Horizontal(_)
             | InputEvent::Close
             | InputEvent::Delete(_)
-            | InputEvent::Confirm => {}
-            InputEvent::Click { x, y } => {
+            | InputEvent::Confirm
+            | InputEvent::Drag(_)
+            | InputEvent::Release
+            | InputEvent::Zoom { .. } => {}
+            InputEvent::Click(position) => {
+                let (x, y) = position.cell();
                 if layout
                     .and_then(|layout| layout.capture_button)
                     .is_some_and(|button| button.contains(x, y))
@@ -239,6 +305,7 @@ pub(crate) struct GalleryInputTargets<'a> {
     pub(crate) layout_dirty: &'a mut bool,
     pub(crate) delete_dialog: &'a mut Option<GalleryDeleteDialog>,
     pub(crate) delete_action: &'a mut Option<GalleryDeleteAction>,
+    pub(crate) viewport: &'a mut GalleryViewport,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -324,10 +391,11 @@ pub(crate) fn drain_gallery_input_events(
                         _ => GalleryDeleteAction::Dismiss,
                     });
                 }
-                InputEvent::Click { x, y }
+                InputEvent::Click(position)
                     if !*targets.layout_dirty && targets.delete_action.is_none() =>
                 {
                     if let Some(layout) = layout {
+                        let (x, y) = position.cell();
                         let (delete, cancel) =
                             gallery_delete_dialog_buttons(layout.delete_dialog_area);
                         if delete.contains(x, y)
@@ -357,6 +425,7 @@ pub(crate) fn drain_gallery_input_events(
                 if targets.delete_action.is_none()
                     && layout.is_some_and(|layout| layout.delete_button.is_some()) =>
             {
+                targets.viewport.end_drag();
                 *targets.delete_action = Some(GalleryDeleteAction::Open(mode));
             }
             InputEvent::Capture
@@ -365,8 +434,26 @@ pub(crate) fn drain_gallery_input_events(
             | InputEvent::OpenGallery
             | InputEvent::Delete(_)
             | InputEvent::Confirm => {}
-            InputEvent::Resize => *targets.layout_dirty = true,
-            InputEvent::Click { x, y } => {
+            InputEvent::Resize => {
+                *targets.layout_dirty = true;
+                targets.viewport.end_drag();
+            }
+            InputEvent::Zoom { position, inwards } => {
+                if let Some(layout) = layout {
+                    targets
+                        .viewport
+                        .zoom(inwards, position.in_area(layout.image_area));
+                }
+            }
+            InputEvent::Drag(position) => {
+                if let Some(layout) = layout {
+                    targets.viewport.drag(position.in_area(layout.image_area));
+                }
+            }
+            InputEvent::Release => targets.viewport.end_drag(),
+            InputEvent::Click(position) => {
+                targets.viewport.end_drag();
+                let (x, y) = position.cell();
                 if layout
                     .and_then(|layout| layout.close_button)
                     .is_some_and(|button| button.contains(x, y))
@@ -389,6 +476,10 @@ pub(crate) fn drain_gallery_input_events(
                     .is_some_and(|button| button.contains(x, y))
                 {
                     GalleryNavigation::Step(1).apply(targets.index, targets.last_index);
+                } else if let Some(layout) = layout {
+                    targets
+                        .viewport
+                        .start_drag(position.in_area(layout.image_area));
                 }
             }
         }
@@ -462,7 +553,8 @@ mod tests {
             thumbnail_button: None,
         };
 
-        tx.send(InputEvent::Click { x: 3, y: 3 }).unwrap();
+        tx.send(InputEvent::Click(PointerPosition::new(3, 3, None)))
+            .unwrap();
 
         assert!(!drain_input_events(
             &rx,
@@ -544,7 +636,8 @@ mod tests {
             thumbnail_button: None,
         };
 
-        tx.send(InputEvent::Click { x: 3, y: 8 }).unwrap();
+        tx.send(InputEvent::Click(PointerPosition::new(3, 8, None)))
+            .unwrap();
 
         assert!(!drain_input_events(
             &rx,
@@ -629,7 +722,11 @@ mod tests {
             thumbnail_button: Some(thumbnail),
         };
         for (event, layout, controls_locked) in [
-            (InputEvent::Click { x: 34, y: 18 }, Some(layout), false),
+            (
+                InputEvent::Click(PointerPosition::new(34, 18, None)),
+                Some(layout),
+                false,
+            ),
             (InputEvent::OpenGallery, None, true),
             (InputEvent::OpenGallery, None, false),
         ] {
@@ -707,8 +804,10 @@ mod tests {
         let mut layout_dirty = false;
         tx.send(InputEvent::Navigate(GalleryNavigation::Step(-1)))
             .unwrap();
-        tx.send(InputEvent::Click { x: 36, y: 9 }).unwrap();
-        tx.send(InputEvent::Click { x: 36, y: 2 }).unwrap();
+        tx.send(InputEvent::Click(PointerPosition::new(36, 9, None)))
+            .unwrap();
+        tx.send(InputEvent::Click(PointerPosition::new(36, 2, None)))
+            .unwrap();
         tx.send(InputEvent::Resize).unwrap();
 
         assert!(!drain_gallery_input_events(
@@ -721,6 +820,7 @@ mod tests {
                 layout_dirty: &mut layout_dirty,
                 delete_dialog: &mut None,
                 delete_action: &mut None,
+                viewport: &mut GalleryViewport::default(),
             },
         ));
         assert_eq!(index, 1);
@@ -728,7 +828,8 @@ mod tests {
         assert!(layout_dirty);
 
         let mut delete_action = None;
-        tx.send(InputEvent::Click { x: 2, y: 2 }).unwrap();
+        tx.send(InputEvent::Click(PointerPosition::new(2, 2, None)))
+            .unwrap();
         tx.send(InputEvent::Confirm).unwrap();
         assert!(!drain_gallery_input_events(
             &rx,
@@ -740,6 +841,7 @@ mod tests {
                 layout_dirty: &mut false,
                 delete_dialog: &mut None,
                 delete_action: &mut delete_action,
+                viewport: &mut GalleryViewport::default(),
             },
         ));
         assert_eq!(
@@ -774,6 +876,7 @@ mod tests {
                     layout_dirty: &mut false,
                     delete_dialog: &mut None,
                     delete_action: &mut None,
+                    viewport: &mut GalleryViewport::default(),
                 },
             ));
             assert_eq!(index, expected);
@@ -804,6 +907,7 @@ mod tests {
                     GalleryDirection::Left,
                 )),
                 delete_action: &mut delete_action,
+                viewport: &mut GalleryViewport::default(),
             },
         ));
         assert_eq!(index, 1);
@@ -833,6 +937,7 @@ mod tests {
                 layout_dirty: &mut layout_dirty,
                 delete_dialog: &mut delete_dialog,
                 delete_action: &mut delete_action,
+                viewport: &mut GalleryViewport::default(),
             },
         );
         assert!(layout_dirty);
@@ -868,6 +973,7 @@ mod tests {
                     layout_dirty: &mut false,
                     delete_dialog: &mut delete_dialog,
                     delete_action: &mut delete_action,
+                    viewport: &mut GalleryViewport::default(),
                 },
             ));
             assert_eq!(

@@ -17,21 +17,22 @@ use crate::{
     cli,
     config::{GalleryDateFormat, PreviewBackend},
     terminal::{
-        CaptureMode, GalleryDeleteAction, GalleryDeleteDialog, GalleryDeleteMode,
-        GalleryInputTargets, GalleryLayout, InputTargets, KITTY_COUNTDOWN_IMAGE_ID,
-        KITTY_GALLERY_DATE_IMAGE_ID, KITTY_GALLERY_DELETE_IMAGE_ID, KITTY_GALLERY_IMAGE_IDS,
-        KITTY_GALLERY_PLACEMENT_ID, KITTY_IMAGE_IDS, KITTY_NO_MIC_IMAGE_ID, KITTY_PLACEMENT_ID,
-        KITTY_THUMBNAIL_IMAGE_IDS, KITTY_THUMBNAIL_PLACEMENT_ID, KITTY_TIMER_IMAGE_IDS,
-        KittyFramePlacement, SelfTimer, TerminalGuard, clear_screen_and_images,
-        drain_gallery_input_events, drain_input_events, draw_sidebar, enable_tmux_passthrough,
-        gallery_layout, image_area_pixel_size, inside_tmux, looks_like_kitty,
-        refresh_tmux_pane_origin, spawn_input_thread, ui_layout, write_kitty_countdown,
-        write_kitty_delete_image, write_kitty_gallery_close_button, write_kitty_gallery_counter,
+        CaptureMode, GalleryCrop, GalleryDeleteAction, GalleryDeleteDialog, GalleryDeleteMode,
+        GalleryInputTargets, GalleryLayout, GalleryViewport, InputTargets,
+        KITTY_COUNTDOWN_IMAGE_ID, KITTY_GALLERY_DATE_IMAGE_ID, KITTY_GALLERY_DELETE_IMAGE_ID,
+        KITTY_GALLERY_IMAGE_IDS, KITTY_GALLERY_PLACEMENT_ID, KITTY_GALLERY_Z_INDEX,
+        KITTY_IMAGE_IDS, KITTY_NO_MIC_IMAGE_ID, KITTY_PLACEMENT_ID, KITTY_THUMBNAIL_IMAGE_IDS,
+        KITTY_THUMBNAIL_PLACEMENT_ID, KITTY_TIMER_IMAGE_IDS, KittyFramePlacement, SelfTimer,
+        TerminalGuard, clear_screen_and_images, drain_gallery_input_events, drain_input_events,
+        draw_sidebar, enable_tmux_passthrough, gallery_layout, gallery_texture_size,
+        image_area_pixel_size, inside_tmux, looks_like_kitty, refresh_tmux_pane_origin,
+        spawn_input_thread, ui_layout, write_kitty_countdown, write_kitty_delete_image,
+        write_kitty_gallery_close_button, write_kitty_gallery_counter, write_kitty_gallery_crop,
         write_kitty_gallery_date, write_kitty_gallery_delete_button,
-        write_kitty_gallery_delete_dialog, write_kitty_gallery_next_button,
-        write_kitty_gallery_previous_button, write_kitty_mode_pill, write_kitty_no_mic_pill,
-        write_kitty_recording_timer, write_kitty_rgb_frame, write_kitty_self_timer_button,
-        write_kitty_shutter_button,
+        write_kitty_gallery_delete_dialog, write_kitty_gallery_frame,
+        write_kitty_gallery_next_button, write_kitty_gallery_previous_button,
+        write_kitty_mode_pill, write_kitty_no_mic_pill, write_kitty_recording_timer,
+        write_kitty_rgb_frame, write_kitty_self_timer_button, write_kitty_shutter_button,
     },
 };
 
@@ -67,6 +68,9 @@ struct GalleryState {
     previous_image_id: Option<u32>,
     image_serial: u32,
     dirty: bool,
+    viewport: GalleryViewport,
+    texture_size: (u32, u32),
+    drawn_crop: Option<GalleryCrop>,
     delete_dialog: Option<GalleryDeleteDialog>,
     drawn_delete_dialog: Option<(GalleryDeleteDialog, u32)>,
 }
@@ -81,6 +85,9 @@ impl GalleryState {
             previous_image_id: None,
             image_serial: 0,
             dirty: true,
+            viewport: GalleryViewport::default(),
+            texture_size: (0, 0),
+            drawn_crop: None,
             delete_dialog: None,
             drawn_delete_dialog: None,
         })
@@ -90,6 +97,7 @@ impl GalleryState {
         self.paths.remove(self.index);
         self.index = self.index.min(self.paths.len().saturating_sub(1));
         self.delete_dialog = None;
+        self.viewport = GalleryViewport::default();
         self.dirty = true;
     }
 
@@ -147,8 +155,8 @@ pub(crate) fn run() -> Result<()> {
     let camera_frame_len = frame_len(config.width, config.height)?;
     let mut frame = vec![0_u8; camera_frame_len];
 
-    let _terminal = TerminalGuard::enter()?;
-    let stop_rx = spawn_input_thread();
+    let terminal_guard = TerminalGuard::enter()?;
+    let stop_rx = spawn_input_thread(terminal_guard.pixel_mouse);
     let stdout = io::stdout();
     let mut out = BufWriter::with_capacity(camera_frame_len + camera_frame_len / 2, stdout.lock());
     let mut kitty_sequence = Vec::with_capacity(camera_frame_len + camera_frame_len / 2 + 4096);
@@ -198,6 +206,7 @@ pub(crate) fn run() -> Result<()> {
                     layout_dirty: &mut layout_dirty,
                     delete_dialog: &mut state.delete_dialog,
                     delete_action: &mut delete_action,
+                    viewport: &mut state.viewport,
                 },
             ) {
                 break;
@@ -240,8 +249,11 @@ pub(crate) fn run() -> Result<()> {
                 continue;
             }
 
-            state.dirty |= index != state.index;
-            state.index = index;
+            if index != state.index {
+                state.viewport = GalleryViewport::default();
+                state.index = index;
+                state.dirty = true;
+            }
             render_gallery(
                 state,
                 &config.gallery_date_format,
@@ -623,6 +635,7 @@ fn render_gallery(
         state.layout = Some(next_layout);
         state.previous_image_id = None;
         state.image_serial = 0;
+        state.drawn_crop = None;
         state.drawn_delete_dialog = None;
         state.dirty = true;
         *layout_dirty = false;
@@ -631,6 +644,15 @@ fn render_gallery(
     if state.dirty {
         render_gallery_photo_and_controls(state, next_layout, date_format, out, kitty_sequence)?;
         state.dirty = false;
+    }
+
+    if let Some(image_id) = state.previous_image_id {
+        let (width, height) = state.texture_size;
+        let crop = state.viewport.crop(width, height);
+        if state.drawn_crop != Some(crop) {
+            write_kitty_gallery_crop(out, next_layout.image_area, image_id, crop, kitty_sequence)?;
+            state.drawn_crop = Some(crop);
+        }
     }
 
     if state.drawn_delete_dialog.map(|(dialog, _)| dialog) != state.delete_dialog {
@@ -662,15 +684,16 @@ fn render_gallery_photo_and_controls(
     kitty_sequence: &mut Vec<u8>,
 ) -> Result<()> {
     let (width, height) = image_area_pixel_size(layout.image_area);
+    let (width, height) = gallery_texture_size(width, height);
     if let Some(frame) = load_current_gallery_image(state, width, height) {
         let image_id =
             KITTY_GALLERY_IMAGE_IDS[(state.image_serial as usize) % KITTY_GALLERY_IMAGE_IDS.len()];
-        write_kitty_rgb_frame(
+        write_kitty_gallery_frame(
             out,
             KittyFramePlacement {
                 image_id,
                 placement_id: KITTY_GALLERY_PLACEMENT_ID,
-                z_index: 10,
+                z_index: KITTY_GALLERY_Z_INDEX,
                 previous_image_id: state.previous_image_id,
                 width,
                 height,
@@ -680,6 +703,8 @@ fn render_gallery_photo_and_controls(
             kitty_sequence,
         )?;
         state.previous_image_id = Some(image_id);
+        state.texture_size = (width, height);
+        state.drawn_crop = Some(GalleryViewport::default().crop(width, height));
         state.image_serial = state.image_serial.wrapping_add(1);
     } else if let Some(image_id) = state.previous_image_id.take() {
         write_kitty_delete_image(out, image_id)?;
